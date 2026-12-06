@@ -1,56 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert";
-import {
-  parseGithubRepo,
-  extractGithubRepoFromText,
-  resolveGithubToolArgs,
-  validateToolArgs
-} from "./utils";
+import { githubReposInUserMessages, resolveGithubToolArgs, validateToolArgs } from "./utils";
+import type { Message } from "../types";
 
-test("parseGithubRepo", () => {
-  // Test owner/repo format
-  assert.deepStrictEqual(parseGithubRepo("ownyourwebsite/ai-playground"), {
-    owner: "ownyourwebsite",
-    repo: "ai-playground"
-  });
+const user = (content: string): Message => ({ id: content, role: "user", content });
 
-  // Test full URL format
-  assert.deepStrictEqual(parseGithubRepo("https://github.com/ownyourwebsite/ai-playground"), {
-    owner: "ownyourwebsite",
-    repo: "ai-playground"
-  });
-
-  // Test full URL with subpath
-  assert.deepStrictEqual(parseGithubRepo("https://github.com/ownyourwebsite/ai-playground/blob/main/README.md"), {
-    owner: "ownyourwebsite",
-    repo: "ai-playground"
-  });
-
-  // Test without protocol but with github.com
-  assert.deepStrictEqual(parseGithubRepo("github.com/ownyourwebsite/ai-playground"), {
-    owner: "ownyourwebsite",
-    repo: "ai-playground"
-  });
-
-  // Test invalid input
-  assert.strictEqual(parseGithubRepo("invalid-input"), null);
-});
-
-test("extractGithubRepoFromText", () => {
-  // Test parsing pasted URL
-  assert.deepStrictEqual(extractGithubRepoFromText("Please look at https://github.com/ownyourwebsite/ai-playground for details"), {
-    owner: "ownyourwebsite",
-    repo: "ai-playground"
-  });
-
-  // Test parsing owner/repo shorthand
-  assert.deepStrictEqual(extractGithubRepoFromText("Can you read ownyourwebsite/ai-playground?"), {
-    owner: "ownyourwebsite",
-    repo: "ai-playground"
-  });
-
-  // Test filter avoiding matching npm/install or others
-  assert.strictEqual(extractGithubRepoFromText("Run npm/install now"), null);
+test("githubReposInUserMessages: only explicit github.com links in the user's own messages", () => {
+  assert.deepStrictEqual(githubReposInUserMessages([
+    user("Please look at https://github.com/ownyourwebsite/ai-playground/blob/main/README.md for details"),
+    user("and www.github.com/Octo-Org/hello.world.git, then github.com/ownyourwebsite/AI-Playground."),
+  ]), [
+    { owner: "ownyourwebsite", repo: "ai-playground" },
+    { owner: "Octo-Org", repo: "hello.world" },
+  ]);
+  for (const text of [
+    "Please open the README, it explains the client/server split.",
+    "Run npm/install, then edit src/app/page.tsx",
+    "Can you read ownyourwebsite/ai-playground?",
+    "Call https://api.github.com/repos/octo/hello for me",
+    "Create a token at https://github.com/settings/tokens",
+    "Mirror at https://notgithub.com/octo/hello",
+  ]) assert.deepStrictEqual(githubReposInUserMessages([user(text)]), [], text);
+  assert.deepStrictEqual(githubReposInUserMessages([{ id: "a", role: "assistant", content: "See https://github.com/model/invented" }]), []);
 });
 
 test("resolveGithubToolArgs", () => {
@@ -100,6 +71,15 @@ test("resolveGithubToolArgs", () => {
     repo: "ai-playground",
     path: "README.md"
   });
+
+  // Conversation context: one linked repository is filled in, two are ambiguous, bare word/word never counts
+  assert.deepStrictEqual(resolveGithubToolArgs("get_file_contents", { path: "package.json" }, schema,
+    [user("Check https://github.com/ownyourwebsite/ai-playground")]),
+    { owner: "ownyourwebsite", repo: "ai-playground", path: "package.json" });
+  assert.deepStrictEqual(resolveGithubToolArgs("get_file_contents", { path: "package.json" }, schema,
+    [user("Compare github.com/a/one with github.com/b/two")]), { path: "package.json" });
+  assert.deepStrictEqual(resolveGithubToolArgs("get_file_contents", {}, schema,
+    [user("Please open the README, it explains the client/server split.")]), { path: "README.md" });
 
   // Test README path not inferred for ambiguous prompt
   const resolvedAmbiguous = resolveGithubToolArgs(

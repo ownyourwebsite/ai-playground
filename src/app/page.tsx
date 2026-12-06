@@ -289,7 +289,10 @@ function WorkspaceContent() {
     engine.setToolResolver((call, messages) => {
       const def = enabledTools.find(t => t.name === call.toolName);
       const schema = def?.inputSchema || { type: 'object' as const };
-      const args = resolveGithubToolArgs(def?.originalName || call.toolName, call.args, schema, messages);
+      // Owner/repo are only filled in for the GitHub preset, from a repository
+      // the user linked; the approval card shows the final arguments.
+      const github = serverTools.some(({ server }) => server.id === def?.serverId && server.preset === 'github');
+      const args = def && github ? resolveGithubToolArgs(def.originalName || call.toolName, call.args, schema, messages) : call.args;
       const validation = validateToolArgs(args, schema);
       return { ...call, args, validation, serverId: def?.serverId, originalName: def?.originalName,
         state: validation.valid && def ? 'needs-approval' : 'result',
@@ -591,7 +594,6 @@ function WorkspaceContent() {
                         declineToolCall={declineToolCall}
                         retryToolCall={retryToolCall}
                         isLatest={msg.id === messages.at(-1)?.id}
-                        setMessages={setMessages}
                       />
                     ));
                   })()}
@@ -864,11 +866,10 @@ type ToolCallCardProps = {
   toolCall: ToolInvocation;
   msgId: string;
   isFirstPending: boolean;
-  executeToolCall: (assistantMessageId: string, toolCallId: string, updatedArgs?: Record<string, unknown>) => void;
+  executeToolCall: (assistantMessageId: string, toolCallId: string) => void;
   declineToolCall: (assistantMessageId: string, toolCallId: string) => void;
   retryToolCall: (assistantMessageId: string, toolCallId: string) => void;
   isLatest: boolean;
-  setMessages: (messages: Message[] | ((prev: Message[]) => Message[])) => void;
 };
 
 function truncateToolTarget(value: string, max = 60): string {
@@ -926,16 +927,11 @@ function getServerShortLabel(server: McpServer | undefined, toolName: string): s
 }
 
 function ToolCallCard({ toolCall, msgId, isFirstPending, executeToolCall, declineToolCall, retryToolCall, isLatest }: ToolCallCardProps) {
-  const [manuallyExpanded, setManuallyExpanded] = useState(false);
+  // undefined until the user toggles: then their choice wins over the default.
+  const [userExpanded, setUserExpanded] = useState<boolean>();
   const { mcpServers } = useWorkspace();
 
   const isResult = toolCall.state === 'result';
-  const cardResult = toolCall.result as { error?: string } | undefined;
-  const cardHasError = isResult && !!cardResult?.error;
-  // Errors auto-expand without setState-in-effect: derived, not synchronized.
-  // Default is collapsed — user opens Details on demand.
-  const expanded = manuallyExpanded || cardHasError;
-  const setExpanded = setManuallyExpanded;
   const isExecuting = toolCall.state === 'executing';
   const needsApproval = toolCall.state === 'needs-approval';
   const isQueued = needsApproval && !isFirstPending;
@@ -943,6 +939,10 @@ function ToolCallCard({ toolCall, msgId, isFirstPending, executeToolCall, declin
 
   const result = toolCall.result as { error?: string } | undefined;
   const hasError = isResult && !!result?.error;
+  // Open by default while it waits for approval (approve what you can see)
+  // and when it failed; derived, not synchronized, so no setState-in-effect.
+  const expanded = userExpanded ?? (isActiveApproval || hasError);
+  const setExpanded = (next: boolean) => setUserExpanded(next);
 
   let statusText = 'Unknown';
   let statusColor = 'text-muted-foreground';

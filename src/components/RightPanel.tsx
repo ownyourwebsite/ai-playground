@@ -659,7 +659,8 @@ export default function RightPanel() {
                             const initialArgs: Record<string, unknown> = tool.inputSchema?.properties
                               ? Object.keys(tool.inputSchema.properties).reduce<Record<string, unknown>>((acc, k) => ({ ...acc, [k]: "" }), {})
                               : {};
-                            const resolved = resolveGithubToolArgs(tool.name, initialArgs, tool.inputSchema, messages);
+                            const github = mcpServers.some(s => s.id === selectedServerId && s.preset === "github");
+                            const resolved = github ? resolveGithubToolArgs(tool.name, initialArgs, tool.inputSchema, messages) : initialArgs;
                             setToolArguments(JSON.stringify(resolved, null, 2));
                           } else {
                             setToolArguments("{}");
