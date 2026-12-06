@@ -779,7 +779,7 @@ function WorkspaceContent() {
             </h3>
             <p className="text-xs text-muted-foreground leading-relaxed">
               {confirmModalAction === "clear"
-                ? "Are you sure you want to clear all messages in this session? The saved session remains in the sidebar."
+                ? "The chat area starts empty. This conversation is not deleted: it stays saved in the sidebar."
                 : "Repeat the last user request as a new turn. History and tool results stay saved. Previously completed remote actions and provider costs may repeat. Verify any unknown tool outcome first; those turns and active Retry-After waits cannot be restarted."}
             </p>
             <div className="flex justify-end gap-2 pt-2">
