@@ -89,6 +89,12 @@ export class ChatExecution {
   private failedSaves = new Map<string, ChatError>();
   private inFlightSaves = new Map<string, Promise<void>>();
   private partialSave?: ReturnType<typeof setTimeout>;
+  /**
+   * requestMs bounds the wait for the response headers (upload included).
+   * After that only silence counts: idleMs between chunks. The chat route sends
+   * a keep-alive comment while the model is quiet, so an answer is never cut
+   * off for being long, only when the connection is dead.
+   */
   constructor(private hooks: Hooks, private timeouts = { requestMs: 120000, idleMs: 45000 }) {}
   ensureSession() { if (!this.sessionId) this.sessionId = id(); return this.sessionId; }
   snapshot(sessionId: string) { return this.snapshots.get(sessionId); }
@@ -286,11 +292,9 @@ export class ChatExecution {
         let calls: ToolInvocation[] = [];
         let usage: Usage | undefined;
         let idle: ReturnType<typeof setTimeout> | undefined;
-        const timeout = setTimeout(() => { failure = chatError('timeout'); controller.abort(); }, this.timeouts.requestMs);
-        const refreshIdle = () => {
-          clearTimeout(idle);
-          idle = setTimeout(() => { failure = chatError('timeout'); controller.abort(); }, this.timeouts.idleMs);
-        };
+        const expire = () => { failure = chatError('timeout'); controller.abort(); };
+        const headersDeadline = setTimeout(expire, this.timeouts.requestMs);
+        const refreshIdle = () => { clearTimeout(idle); idle = setTimeout(expire, this.timeouts.idleMs); };
         let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
         try {
           await this.checkpoint();
@@ -302,10 +306,11 @@ export class ChatExecution {
             throw retryFailure;
           }
           if (controller.signal.aborted) throw failure ?? chatError('timeout');
-          refreshIdle();
           // No publish/callback/await between the final gate and request dispatch.
           this.messages = this.messages.map(m => m.id === messageId ? { ...m, execution: { ...m.execution!, requestSent: true } } : m);
           const response = await request(controller.signal, history, attemptId);
+          clearTimeout(headersDeadline);
+          refreshIdle();
           if (!current()) { await response.body?.cancel(); return; }
           if (!response.ok) {
             const body = await response.json().catch(() => ({}));
@@ -359,15 +364,17 @@ export class ChatExecution {
             buffer += decoder.decode(value, { stream: true });
             const lines = buffer.split('\n');
             buffer = lines.pop() ?? '';
-            for (const line of lines) event(line);
-            // Streaming cannot depend on disk latency or copy the whole chat per token.
-            this.scheduleCheckpoint();
+            const events = lines.filter(line => line.startsWith('data:'));
+            for (const line of events) event(line);
+            // Streaming cannot depend on disk latency or copy the whole chat per
+            // token. Keep-alive comments change nothing and need no checkpoint.
+            if (events.length) this.scheduleCheckpoint();
           }
           if (!finished && !failure) failure = chatError('interrupted');
         } catch (error) {
           failure ??= (error as ChatError)?.category ? decodeError(error) : chatError('network');
         } finally {
-          clearTimeout(timeout); clearTimeout(idle);
+          clearTimeout(headersDeadline); clearTimeout(idle);
           await reader?.cancel().catch(() => {});
           this.controllers.delete(controller);
         }

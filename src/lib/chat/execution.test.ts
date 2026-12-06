@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatExecution, recoverMessages, summarizeUsage, providerHistory, toolErrorText, canContinueModel } from './execution';
-import { classifyError, retryDelay } from './errors';
+import { chatError, classifyError, retryDelay } from './errors';
 import { canRetryTool } from './toolSafety';
 import type { AttachmentRef, Message } from '../types';
 
@@ -264,6 +264,52 @@ test('request and stream idle deadlines are separate terminal cancellations and 
   assert.equal(idle.messages.at(-1)?.content, 'partial idle');
   assert.equal(idle.messages.at(-1)?.execution?.error?.category, 'timeout');
   assert.equal(idle.messages.length, 2);
+});
+/** Streams `chunks` with `gapMs` between them; aborts like fetch when the signal fires. */
+const paced = (signal: AbortSignal, chunks: string[], gapMs: number) => new Response(new ReadableStream({
+  async start(controller) {
+    for (const chunk of chunks) {
+      if (signal.aborted) { controller.error(new DOMException('Abort', 'AbortError')); return; }
+      controller.enqueue(new TextEncoder().encode(chunk));
+      await new Promise(resolve => setTimeout(resolve, gapMs));
+    }
+    controller.close();
+  },
+}));
+test('a long answer that keeps streaming is never cut off by the request deadline', async () => {
+  const engine = new ChatExecution({ publish() {}, async persist() {} }, { requestMs: 30, idleMs: 200 });
+  engine.reset('s', [user]);
+  const tokens = Array.from({ length: 15 }, (_, i) => `data: ${JSON.stringify({ type: 'text-delta', delta: `t${i} ` })}\n\n`);
+  await engine.start(async signal => paced(signal, [...tokens, `data: ${JSON.stringify(finish)}\n\n`], 10));
+  const last = engine.messages.at(-1)!;
+  assert.equal(last.execution?.status, 'complete');
+  assert.equal(last.content.trim().split(' ').length, 15);
+});
+test('keep-alive comments keep a quiet model alive without checkpoints; real silence still times out', async () => {
+  const checkpoints: Message[][] = [];
+  const quiet = new ChatExecution({ publish() {}, async persist(messages) { checkpoints.push(messages); } }, { requestMs: 30, idleMs: 60 });
+  quiet.reset('s', [user]);
+  const heartbeats = Array.from({ length: 10 }, () => ': keep-alive\n\n');
+  await quiet.start(async signal => paced(signal, [...heartbeats, 'data: {"type":"text-delta","delta":"thought long"}\n\n', `data: ${JSON.stringify(finish)}\n\n`], 20));
+  assert.equal(quiet.messages.at(-1)?.execution?.status, 'complete');
+  assert.equal(quiet.messages.at(-1)?.content, 'thought long');
+  assert.ok(checkpoints.length <= 4, `heartbeats alone do not persist the chat (${checkpoints.length} checkpoints)`);
+  const dead = new ChatExecution({ publish() {}, async persist() {} }, { requestMs: 30, idleMs: 40 });
+  dead.reset('s', [user]);
+  await dead.start(async signal => paced(signal, ['data: {"type":"text-delta","delta":"partial"}\n\n', ': keep-alive\n\n'], 200));
+  assert.equal(dead.messages.at(-1)?.execution?.error?.category, 'timeout');
+  assert.equal(dead.messages.at(-1)?.content, 'partial');
+});
+test('the server time limit ends the turn with its own message and keeps the partial answer', async () => {
+  const { engine } = setup();
+  let calls = 0;
+  await engine.start(async () => { calls++; return stream({ type: 'text-delta', delta: 'half an answer' }, { type: 'error', errorText: JSON.stringify(chatError('time-limit')) }); });
+  const last = engine.messages.at(-1)!;
+  assert.equal(calls, 1, 'never retried automatically');
+  assert.equal(last.execution?.status, 'error');
+  assert.equal(last.execution?.error?.category, 'time-limit');
+  assert.equal(last.content, 'half an answer');
+  assert.equal(canContinueModel(last), true, 'the user can continue the turn');
 });
 test('maximum two autoretries, Redis 503 is not quota, finish length usage stays in ledger', async () => {
   const { engine } = setup();

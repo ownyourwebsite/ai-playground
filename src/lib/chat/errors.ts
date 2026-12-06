@@ -10,6 +10,7 @@ const messages: Record<ChatError['category'], string> = {
   provider: 'Provider request failed. Received text and tool results are retained.',
   network: 'Connection lost. Any partial response is preserved.',
   timeout: 'Request timed out. Any partial response is preserved.',
+  'time-limit': "The server's time limit for a single response was reached. The partial answer is retained; send a follow-up such as \"continue\" to resume.",
   interrupted: 'The response stream ended before completion. Received text is retained; no tool was replayed.',
   'response-limit': 'The model reached its response length limit. The partial answer is retained.',
   'content-filter': 'The provider stopped this response because of its content policy.',
