@@ -144,3 +144,14 @@ body {
 :root:not(.light) .sidebar-hover:hover .sidebar-scroll {
   scrollbar-color: rgb(148 163 184 / 0.35) transparent;
 }
+
+/* iOS zooms into a focused field whose text is smaller than 16px. Touch
+   screens get 16px fields, so the page never has to forbid zooming.
+   Unlayered, so it wins over the text-size utilities. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}

@@ -122,9 +122,10 @@ test("GFM task lists render disabled, named checkboxes with the correct state", 
   for (const input of inputs) {
     assert.match(input, /type="checkbox"/);
     assert.match(input, /disabled=""/);
-    assert.match(input, /aria-label="[^"]+"/);
+    assert.match(input, /aria-label="(?:Completed|Incomplete) task"/);
   }
   assert.match(inputs[0], /checked=""/);
+  assert.match(inputs[1], /aria-label="Incomplete task"/);
   assert.doesNotMatch(inputs[1], /checked=/);
   assert.match(inputs[2], /checked=""/);
 });
@@ -271,8 +272,9 @@ test("the component resets inherited whitespace and styles scrollable code and t
   assert.match(pre, /\bwhitespace-pre\b/);
   assert.match(pre, /\boverflow-x-auto\b/);
   assert.match(pre, /tabindex="0"/);
-  assert.match(pre, /aria-label="[^"]+"/);
+  assert.match(pre, /aria-label="Code block"/);
   assert.match(html, /<div\b[^>]*class="[^"]*overflow-x-auto[^"]*"[^>]*tabindex="0"[^>]*>\s*<table\b/);
+  assert.match(html, /<div\b[^>]*aria-label="Table"[^>]*>\s*<table\b/);
 });
 
 test("every prefix of representative streams renders without throwing or enabling unsafe markup", () => {

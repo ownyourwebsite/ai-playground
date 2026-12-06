@@ -12,10 +12,11 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+// No maximumScale: people must be able to zoom (WCAG 1.4.4). Focus zoom on
+// iOS is avoided with 16px fields on touch screens instead (globals.css).
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
 };
 
 const SITE_URL = "https://ai-playground.ownyourwebsite.app";

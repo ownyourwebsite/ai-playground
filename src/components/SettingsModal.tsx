@@ -44,7 +44,9 @@ function SettingsForm({ onRestoreBackup }: { onRestoreBackup: () => void }) {
   const [anthropicModel, setAnthropicModel] = useState(settings.anthropicModel || DEFAULT_MODELS.anthropic);
   const [groqKey, setGroqKey] = useState(settings.groqKey || "");
   const [groqModel, setGroqModel] = useState(settings.groqModel || DEFAULT_MODELS.groq);
-  const [ollamaUrl, setOllamaUrl] = useState(settings.ollamaUrl || "http://127.0.0.1:11434/api");
+  // Empty until the user enters one (the placeholder shows the usual address):
+  // a saved default would offer an Ollama model to everyone who saves settings.
+  const [ollamaUrl, setOllamaUrl] = useState(settings.ollamaUrl || "");
   const [ollamaModel, setOllamaModel] = useState(settings.ollamaModel || DEFAULT_MODELS.ollama);
   const [githubWriteMode, setGithubWriteMode] = useState(settings.githubWriteMode !== false);
   const [rememberKeys, setRememberKeys] = useState(settings.rememberKeys || false);

@@ -39,7 +39,7 @@ const components: Components = {
     </a>
   ) : <span>{children}</span>,
   // Never forward src, srcSet or other props from an untrusted image node.
-  img: ({ alt }) => <span className="text-muted-foreground">{alt || "Изображение"}</span>,
+  img: ({ alt }) => <span className="text-muted-foreground">{alt || "Image"}</span>,
   code: ({ className, children }) => (
     <code className={`${className ?? ""} rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]`}>
       {children}
@@ -50,7 +50,7 @@ const components: Components = {
       className="my-4 max-w-full overflow-x-auto whitespace-pre rounded-lg border border-border bg-muted p-4 font-mono text-[13px] leading-6 [overflow-wrap:normal] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[length:inherit]"
       tabIndex={0}
       role="region"
-      aria-label="Блок кода"
+      aria-label="Code block"
     >
       {children}
     </pre>
@@ -65,7 +65,7 @@ const components: Components = {
       className="my-4 max-w-full overflow-x-auto rounded-lg border border-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       tabIndex={0}
       role="region"
-      aria-label="Таблица"
+      aria-label="Table"
     >
       <table className="w-full border-collapse text-left text-sm">{children}</table>
     </div>
@@ -75,7 +75,7 @@ const components: Components = {
       type="checkbox"
       checked={Boolean(checked)}
       disabled
-      aria-label={checked ? "Выполненная задача" : "Невыполненная задача"}
+      aria-label={checked ? "Completed task" : "Incomplete task"}
       className="mr-2 align-middle accent-blue-600"
     />
   ),
