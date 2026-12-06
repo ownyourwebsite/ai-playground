@@ -341,11 +341,14 @@ const history = [
   { role: 'user', content: 'Continue' },
 ];
 
+const historyTool = { name: 'github_get_file_contents', originalName: 'get_file_contents', serverId: 'github', description: 'Read a file',
+  inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } };
+
 test('history: a resolved tool call and result use each provider tool shape, with no reasoning replay', async (t) => {
   for (const provider of PROVIDERS) {
     await t.test(provider, async (sub) => {
       const { calls, send } = await harness(sub, provider);
-      assertCleanStream(await send({ messages: history })); // default model per provider
+      assertCleanStream(await send({ messages: history, enabledTools: [historyTool] })); // default model per provider
       const { body } = calls[0];
       const serialized = JSON.stringify(body);
       assert.ok(!serialized.includes(SECRET_THOUGHT), 'earlier reasoning must not be replayed');
@@ -377,6 +380,26 @@ test('history: a resolved tool call and result use each provider tool shape, wit
         const tool = body.messages.find((m: Json) => m.role === 'tool');
         assert.deepEqual(tool, { role: 'tool', tool_call_id: 'call_fixture', content: '{"ok":true}' });
       }
+    });
+  }
+});
+
+test('history: with no tools connected, earlier tool activity is sent as text, never as tool blocks', async (t) => {
+  for (const provider of PROVIDERS) {
+    await t.test(provider, async (sub) => {
+      const { calls, send } = await harness(sub, provider);
+      assertCleanStream(await send({ messages: history }));
+      const { body } = calls[0];
+      const serialized = JSON.stringify(body);
+      assert.equal(body.tools, undefined, 'no tools are declared');
+      for (const block of ['tool_use', 'tool_result', 'function_call', 'tool_calls', '"role":"tool"', 'call_fixture', 'call_pending']) {
+        assert.ok(!serialized.includes(block), `${block} must not be sent without tools`);
+      }
+      assert.ok(serialized.includes('Calling the tool'), 'the assistant text is kept');
+      assert.ok(serialized.includes('[Earlier tool call: github_get_file_contents {\\"path\\":\\"README.md\\"}]'), serialized);
+      assert.ok(serialized.includes('[Tool result: {\\"ok\\":true}]'));
+      assert.ok(serialized.includes('no tools are connected now'), 'the model is told why the transcript is text');
+      assert.ok(!serialized.includes(SECRET_THOUGHT));
     });
   }
 });
