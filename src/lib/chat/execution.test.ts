@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ChatExecution, recoverMessages, summarizeUsage, providerHistory, toolErrorText, canContinueModel } from './execution';
 import { chatError, classifyError, retryDelay } from './errors';
 import { canRetryTool } from './toolSafety';
+import { prepareToolCall } from '../mcp/utils';
 import type { AttachmentRef, Message } from '../types';
 
 const stream = (...events: unknown[]) => new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''));
@@ -241,6 +242,7 @@ test('tool retry trusts official endpoint and reviewed read allow-list, never re
   assert.equal(canRetryTool(call, server), true);
   assert.equal(canRetryTool({ ...call, toolName: 'push_files' }, server), false);
   assert.equal(canRetryTool(call, { ...server, url: 'https://untrusted.example/mcp' }), false);
+  assert.equal(canRetryTool({ ...call, outcome: 'error' }, server), false, 'a rejected call never ran: the model fixes it');
 });
 
 test('request and stream idle deadlines are separate terminal cancellations and preserve partial output', async () => {
@@ -560,8 +562,8 @@ test('Stop at the successful MCP result checkpoint preserves a pending MODEL con
   assert.equal(models, 3); assert.equal(tools, 1);
 });
 
-test('pending MODEL continuation never accepts unknown/error/unresolved tool results', async () => {
-  for (const bad of ['unknown', 'error', 'executing'] as const) {
+test('pending MODEL continuation never accepts unknown/unresolved tool results', async () => {
+  for (const bad of ['unknown', 'executing'] as const) {
     const { engine } = setup();
     await engine.start(async () => stream(toolEvent('a'), toolEvent('b'), finish));
     const last = engine.messages.at(-1)!;
@@ -576,6 +578,17 @@ test('pending MODEL continuation never accepts unknown/error/unresolved tool res
     await engine.retry(async () => { models++; return stream(finish); });
     assert.equal(models, 0, bad);
   }
+  // A call rejected before it ran ('error') changed nothing remotely.
+  const { engine } = setup();
+  await engine.start(async () => stream(toolEvent('a'), finish));
+  const last = engine.messages.at(-1)!;
+  engine.reset('s', [...engine.messages.slice(0, -1), { ...last,
+    execution: { ...last.execution!, status: 'interrupted', continuationPending: true },
+    toolInvocations: [{ ...last.toolInvocations![0], state: 'result', outcome: 'error', result: { error: 'Invalid tool call. Nothing was executed.' } }],
+  }]);
+  let models = 0;
+  await engine.retry(async () => { models++; return stream(finish); });
+  assert.equal(models, 1);
 });
 
 test('detach precedes deletion, waits in-flight saves and suppresses stop/pagehide/late-result checkpoints', async t => {
@@ -737,4 +750,69 @@ test('deleting an inactive session waits for its own in-flight save without stop
   response.resolve(stream(finish)); await Promise.all([old, current]);
   assert.equal(engine.sessionId, 'new');
   assert.equal(engine.messages.at(-1)?.execution?.status, 'complete');
+});
+
+// The page's resolver: `write` needs a title; any other name is unknown.
+function rejectingSetup() {
+  const setupResult = setup();
+  setupResult.engine.setToolResolver((call, messages) => prepareToolCall(call, messages,
+    call.toolName === 'write' ? { inputSchema: { type: 'object', required: ['title'] }, originalName: 'write', serverId: 'srv', github: false } : undefined));
+  return setupResult;
+}
+const writeCall = (toolCallId: string, input: Record<string, unknown>, toolName = 'write') => ({ type: 'tool-input-available', toolCallId, toolName, input });
+
+test('a call rejected before it ran reaches the model, which continues by itself', async () => {
+  const { engine } = rejectingSetup();
+  const seen: unknown[] = [];
+  let requests = 0;
+  const request = async (_signal: AbortSignal, history: Message[]) => {
+    if (++requests === 1) return stream(writeCall('a', {}), writeCall('b', {}, 'delete_everything'), finish);
+    seen.push(...history.at(-1)!.toolInvocations!.map(t => t.result));
+    return stream(writeCall('c', { title: 'Fixed' }), finish);
+  };
+  await engine.start(request);
+  assert.equal(requests, 2, 'no user action was needed to continue');
+  assert.deepEqual(seen, [
+    { error: 'Invalid tool call: missing required argument(s): title. Nothing was executed.' },
+    { error: 'Unknown tool "delete_everything": no connected MCP server provides it. Nothing was executed.' },
+  ]);
+  const rejected = engine.messages.find(m => m.toolInvocations?.[0].toolCallId === 'a')!;
+  assert.deepEqual(rejected.toolInvocations!.map(t => [t.state, t.outcome]), [['result', 'error'], ['result', 'error']]);
+  assert.equal(rejected.execution?.status, 'complete');
+  assert.equal(rejected.execution?.error, undefined, 'not reported as an MCP failure');
+  // The corrected call still waits for approval.
+  assert.equal(engine.messages.at(-1)?.toolInvocations?.[0].state, 'needs-approval');
+  assert.equal(engine.messages.at(-1)?.execution?.status, 'approval');
+  assert.equal(engine.busy, false);
+});
+
+test('a rejected call next to a valid one waits for that approval, then both reach the model', async () => {
+  const { engine } = rejectingSetup();
+  let requests = 0;
+  let seen: unknown[] = [];
+  const request = async (_signal: AbortSignal, history: Message[]) => {
+    if (++requests === 1) return stream(writeCall('a', {}), writeCall('b', { title: 'Ok' }), finish);
+    seen = history.at(-1)!.toolInvocations!.map(t => t.outcome);
+    return stream(finish);
+  };
+  await engine.start(request);
+  assert.equal(requests, 1);
+  assert.equal(engine.messages.at(-1)?.execution?.status, 'approval');
+  let tools = 0;
+  await engine.approve(engine.messages.at(-1)!.id, 'b', async () => { tools++; return { content: [{ type: 'text', text: 'done' }] }; }, request);
+  assert.equal(tools, 1);
+  assert.equal(requests, 2);
+  assert.deepEqual(seen, ['error', 'success']);
+  assert.equal(engine.messages.at(-1)?.execution?.status, 'complete');
+});
+
+test('a model that keeps sending invalid calls stops at the step limit', async () => {
+  const { engine } = rejectingSetup();
+  let requests = 0;
+  await engine.start(async () => { requests++; return stream(writeCall(`w${requests}`, {}), finish); });
+  assert.equal(requests, 10);
+  const last = engine.messages.at(-1)!;
+  assert.equal(last.execution?.status, 'interrupted');
+  assert.equal(last.execution?.interruption, 'step-limit');
+  assert.equal(engine.busy, false);
 });

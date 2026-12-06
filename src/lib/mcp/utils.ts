@@ -1,4 +1,4 @@
-import type { InputSchema, McpServerConfig, Message } from "../types";
+import type { InputSchema, McpServerConfig, Message, ToolInvocation } from "../types";
 
 export type { InputSchema };
 
@@ -146,4 +146,29 @@ export function validateToolArgs(
     valid: missingFields.length === 0,
     missingFields,
   };
+}
+
+/** The connected tool a model's call names, as the page offered it. */
+export type OfferedTool = { inputSchema?: InputSchema; originalName: string; serverId: string; github: boolean };
+
+/**
+ * Turns a model's tool call into an approval request, or rejects it before
+ * anything runs. An unknown tool or a missing required argument is a known
+ * outcome ('error'): nothing was executed, so the model gets the reason and
+ * can correct the call.
+ */
+export function prepareToolCall(call: ToolInvocation, messages: Message[], tool: OfferedTool | undefined): ToolInvocation {
+  if (!tool) {
+    return { ...call, state: "result", outcome: "error",
+      result: { error: `Unknown tool "${call.toolName.slice(0, 128)}": no connected MCP server provides it. Nothing was executed.` } };
+  }
+  const schema = tool.inputSchema || { type: "object" as const };
+  // Owner/repo are only filled in for the GitHub preset, from a repository
+  // the user linked; the approval card shows the final arguments.
+  const args = tool.github ? resolveGithubToolArgs(tool.originalName, call.args ?? {}, schema, messages) : call.args ?? {};
+  const validation = validateToolArgs(args, schema);
+  const prepared = { ...call, args, validation, serverId: tool.serverId, originalName: tool.originalName };
+  if (validation.valid) return { ...prepared, state: "needs-approval" };
+  return { ...prepared, state: "result", outcome: "error",
+    result: { error: `Invalid tool call: missing required argument(s): ${validation.missingFields.join(", ")}. Nothing was executed.` } };
 }

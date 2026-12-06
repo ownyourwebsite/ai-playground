@@ -28,7 +28,7 @@ import { forgetSessionAttachments, loadAttachment, persistSessionWithAttachments
 import { createRecoveryExport, MAX_RECOVERY_BYTES, RecoveryStorageError, RecoveryValidationError } from "@/lib/attachments/recovery";
 import { storageErrorCode } from "@/lib/storageErrors";
 import { callMcpTool, notExecutedResult } from "@/lib/mcp/client";
-import { mcpAuthHeaders, resolveGithubToolArgs, validateToolArgs } from "@/lib/mcp/utils";
+import { mcpAuthHeaders, prepareToolCall } from "@/lib/mcp/utils";
 import { assignToolNames } from "@/lib/mcp/toolNames";
 import { filterGithubTools } from "@/lib/mcp/githubTools";
 import { parseReasoning } from "@/lib/reasoning";
@@ -286,18 +286,10 @@ function WorkspaceContent() {
     const providerName = assignToolNames(serverTools.map(({ server, tools }) => ({ id: server.id, name: server.name, tools })));
     const enabledTools = serverTools.flatMap(({ server, tools }) =>
       tools.map(t => ({ ...t, originalName: t.name, serverId: server.id, name: providerName(server.id, t.name) })));
+    const githubServers = new Set(serverTools.filter(({ server }) => server.preset === 'github').map(({ server }) => server.id));
     engine.setToolResolver((call, messages) => {
       const def = enabledTools.find(t => t.name === call.toolName);
-      const schema = def?.inputSchema || { type: 'object' as const };
-      // Owner/repo are only filled in for the GitHub preset, from a repository
-      // the user linked; the approval card shows the final arguments.
-      const github = serverTools.some(({ server }) => server.id === def?.serverId && server.preset === 'github');
-      const args = def && github ? resolveGithubToolArgs(def.originalName || call.toolName, call.args, schema, messages) : call.args;
-      const validation = validateToolArgs(args, schema);
-      return { ...call, args, validation, serverId: def?.serverId, originalName: def?.originalName,
-        state: validation.valid && def ? 'needs-approval' : 'result',
-        ...(!validation.valid || !def ? { outcome: 'error' as const, result: { error: 'Invalid tool arguments or definition. Nothing was executed.' } } : {}),
-      };
+      return prepareToolCall(call, messages, def && { ...def, github: githubServers.has(def.serverId) });
     });
     const rejectAttachment = (message: string) => {
       if (!signal.aborted) setAttachmentError(message);
@@ -953,6 +945,7 @@ function ToolCallCard({ toolCall, msgId, isFirstPending, executeToolCall, declin
   else if (isExecuting) { statusText = 'Executing...'; statusColor = 'text-primary animate-pulse'; }
   else if (toolCall.outcome === 'unknown') { statusText = 'Outcome unknown — verify remotely'; statusColor = 'text-destructive'; }
   else if (toolCall.outcome === 'declined' || (isResult && result?.error === 'User declined tool execution.')) { statusText = 'Declined'; statusColor = 'text-muted-foreground'; }
+  else if (toolCall.outcome === 'error') { statusText = 'Not run'; statusColor = 'text-destructive'; }
   else if (isResult && hasError) { statusText = 'Error'; statusColor = 'text-destructive'; }
   else if (isResult) { statusText = 'Success'; statusColor = 'text-emerald-500'; }
 

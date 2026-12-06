@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert";
-import { githubReposInUserMessages, resolveGithubToolArgs, validateToolArgs } from "./utils";
+import { githubReposInUserMessages, prepareToolCall, resolveGithubToolArgs, validateToolArgs } from "./utils";
 import type { Message } from "../types";
 
 const user = (content: string): Message => ({ id: content, role: "user", content });
@@ -123,4 +123,29 @@ test("validateToolArgs", () => {
     validateToolArgs({}, schema),
     { valid: false, missingFields: ["owner", "repo", "path"] }
   );
+});
+
+test("prepareToolCall: valid calls wait for approval; unknown tools and missing arguments never run", () => {
+  const schema = { type: "object" as const, properties: { owner: { type: "string" }, repo: { type: "string" } }, required: ["owner", "repo"] };
+  const call = { toolCallId: "t", toolName: "gh_list_issues", args: {}, state: "calling" as const };
+  const linked: Message[] = [{ id: "u", role: "user", content: "Look at https://github.com/octo/hello" }];
+  const tool = { inputSchema: schema, originalName: "list_issues", serverId: "gh", github: true };
+
+  const ready = prepareToolCall(call, linked, tool);
+  assert.equal(ready.state, "needs-approval");
+  assert.deepEqual(ready.args, { owner: "octo", repo: "hello" });
+  assert.equal(ready.serverId, "gh");
+  assert.equal(ready.originalName, "list_issues");
+  assert.equal(ready.outcome, undefined);
+
+  // Other servers' owner/repo are never guessed.
+  const other = prepareToolCall(call, linked, { ...tool, github: false });
+  assert.equal(other.state, "result");
+  assert.equal(other.outcome, "error");
+  assert.deepEqual(other.result, { error: "Invalid tool call: missing required argument(s): owner, repo. Nothing was executed." });
+
+  const unknown = prepareToolCall({ ...call, toolName: "x".repeat(300) }, linked, undefined);
+  assert.equal(unknown.state, "result");
+  assert.equal(unknown.outcome, "error");
+  assert.equal((unknown.result as { error: string }).error, `Unknown tool "${"x".repeat(128)}": no connected MCP server provides it. Nothing was executed.`);
 });

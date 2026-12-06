@@ -22,10 +22,14 @@ export function toolErrorText(result: unknown): string {
   if (!text) return 'MCP reported a tool error without details.';
   return text.length > TOOL_ERROR_LIMIT ? `${text.slice(0, TOOL_ERROR_LIMIT)}… [truncated]` : text;
 }
+// Outcomes the model may continue from. 'error' is a call rejected before it
+// ran (unknown tool, missing arguments): nothing happened remotely. Only an
+// 'unknown' outcome (a call that may have run) needs the user to verify first.
+const KNOWN_OUTCOMES = ['success', 'declined', 'error'];
 export function canContinueModel(message: Message | undefined) {
   if (!message?.execution || !terminal.has(message.execution.status)) return false;
   return !message.toolInvocations?.length || (message.execution.continuationPending === true &&
-    message.toolInvocations.every(t => t.state === 'result' && t.result !== undefined && ['success', 'declined'].includes(t.outcome ?? '')));
+    message.toolInvocations.every(t => t.state === 'result' && t.result !== undefined && KNOWN_OUTCOMES.includes(t.outcome ?? '')));
 }
 export function providerHistory(messages: Message[]): Message[] {
   return messages.filter(m => m.id !== 'welcome')
@@ -391,12 +395,17 @@ export class ChatExecution {
         if (!failure) {
           calls = calls.map(call => this.hooks.prepareTool?.(call, history) ?? { ...call, state: 'needs-approval' });
           this.patch(messageId, { toolInvocations: calls });
-          const invalidTool = calls.some(t => t.outcome === 'error');
+          const awaitingApproval = calls.some(t => t.state === 'needs-approval');
+          this.messages = this.messages.map(m => m.execution?.stepId === stepId && m.id !== messageId ? { ...m, execution: { ...m.execution, recovered: true } } : m);
+          // Every call was rejected before it ran (unknown tool, missing
+          // arguments): the model gets the reasons and continues by itself,
+          // within the step limit. Calls that wait for approval do the same
+          // once the user has answered them (see afterTools).
+          if (calls.length && !awaitingApproval) { await this.afterTools(messageId, request, owner); return; }
           // Transfer before approval publication. The old model finally has no
           // authority over tools/denial checkpoints that begin during this save.
-          const approvalOwner = !invalidTool && calls.some(t => t.state === 'needs-approval') ? this.reserve('approval', messageId) : undefined;
-          this.execution(messageId, { status: invalidTool ? 'error' : calls.some(t => t.state === 'needs-approval') ? 'approval' : 'complete', error: invalidTool ? chatError('mcp') : undefined });
-          this.messages = this.messages.map(m => m.execution?.stepId === stepId && m.id !== messageId ? { ...m, execution: { ...m.execution, recovered: true } } : m);
+          const approvalOwner = awaitingApproval ? this.reserve('approval', messageId) : undefined;
+          this.execution(messageId, { status: awaitingApproval ? 'approval' : 'complete' });
           try { await this.checkpoint(); } finally { if (approvalOwner) this.release(approvalOwner); }
           return;
         }
@@ -497,7 +506,8 @@ export class ChatExecution {
     const message = this.messages.find(m => m.id === messageId)!;
     const calls = message.toolInvocations ?? [];
     const all = calls.length > 0 && calls.every(t => t.state === 'result');
-    const failed = calls.some(t => t.outcome === 'unknown' || t.outcome === 'error');
+    // Only a call that may have run blocks the turn; rejected calls never ran.
+    const failed = calls.some(t => t.outcome === 'unknown');
     // Reserve the inter-step checkpoint too: user submission cannot overtake continuation.
     this.execution(messageId, { status: failed ? 'error' : all ? 'pending-model' : calls.some(t => t.state === 'executing') ? 'tools' : 'approval',
       continuationPending: all && !failed, error: failed ? chatError('mcp') : undefined });
