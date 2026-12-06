@@ -326,7 +326,12 @@ test('chat route: provider HTTP and streaming failures are safe, specific and ne
     const events = raw.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
     const errors = events.filter(event => event.type === 'error');
     assert.ok(errors.length > 0);
-    for (const event of errors) assert.deepEqual(JSON.parse(event.errorText), chatError(scenario.category));
+    for (const event of errors) {
+      const { detail, ...error } = JSON.parse(event.errorText);
+      assert.deepEqual(error, chatError(scenario.category));
+      // The provider's own words reach the user; the key and the file data do not.
+      assert.ok(detail.startsWith(`${scenario.message} [redacted]`), detail);
+    }
     assert.equal(fetch.mock.callCount(), 1, 'no protocol fallback or SDK retry');
     assert.ok(!raw.includes(secret));
     assert.ok(!raw.includes(pngBase64));
@@ -338,51 +343,51 @@ test('chat route: provider HTTP and streaming failures are safe, specific and ne
 
 test('chat route: stream error chunk after partial output keeps text and does not retry a potentially billed request', async (t) => {
   setup(t, { privateNetwork: true });
-  const secret = 'private-stream-diagnostic';
+  const secret = 'fixture-custom-key';
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
     const events = [
       { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
         choices: [{ index: 0, delta: { role: 'assistant', content: 'Partial answer' }, finish_reason: null }] },
-      { error: { code: 'model_not_found', type: 'invalid_request_error', message: `Endpoint not found ${secret}` } },
+      { error: { code: 'model_not_found', type: 'invalid_request_error', message: `Endpoint not found for ${secret}` } },
     ];
     return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
       { headers: { 'Content-Type': 'text/event-stream' } });
   });
   const response = await POST(request({ ...requestBody([]), provider: 'custom' },
-    { 'x-custom-key': 'fixture', 'x-custom-base-url': 'https://provider.invalid/v1' }));
+    { 'x-custom-key': secret, 'x-custom-base-url': 'https://provider.invalid/v1' }));
   const raw = await response.text();
   const events = raw.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
   assert.ok(events.some(event => event.type === 'text-delta' && event.delta === 'Partial answer'));
   const errors = events.filter(event => event.type === 'error');
   assert.ok(errors.length > 0);
-  for (const event of errors) assert.deepEqual(JSON.parse(event.errorText), chatError('model-not-found'));
+  for (const event of errors) assert.deepEqual(JSON.parse(event.errorText), { ...chatError('model-not-found'), detail: 'Endpoint not found for [redacted]' });
   assert.equal(fetch.mock.callCount(), 1);
   assert.ok(!raw.includes(secret));
 });
 
 test('chat route: OpenAI response.failed after partial output keeps text and does not retry a potentially billed request', async (t) => {
   setup(t);
-  const secret = 'private-stream-diagnostic';
+  const secret = 'fixture-openai-key';
   const fetch = t.mock.method(globalThis, 'fetch', async () => {
     const events = [
       { type: 'response.created', response: { id: 'fixture', created_at: 1, model: 'fixture' } },
       { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg', role: 'assistant', content: [] } },
       { type: 'response.output_text.delta', item_id: 'msg', output_index: 0, content_index: 0, delta: 'Partial answer' },
       { type: 'response.failed', sequence_number: 4, response: {
-        error: { code: 'model_not_found', message: `Endpoint not found ${secret}` },
+        error: { code: 'model_not_found', message: `Endpoint not found for ${secret}` },
         usage: { input_tokens: 10, output_tokens: 2 },
       } },
     ];
     return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
       { headers: { 'Content-Type': 'text/event-stream' } });
   });
-  const response = await POST(request({ ...requestBody([]), provider: 'openai' }, { 'x-openai-key': 'fixture' }));
+  const response = await POST(request({ ...requestBody([]), provider: 'openai' }, { 'x-openai-key': secret }));
   const raw = await response.text();
   const events = raw.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
   assert.ok(events.some(event => event.type === 'text-delta' && event.delta === 'Partial answer'));
   const errors = events.filter(event => event.type === 'error');
   assert.ok(errors.length > 0);
-  for (const event of errors) assert.deepEqual(JSON.parse(event.errorText), chatError('model-not-found'));
+  for (const event of errors) assert.deepEqual(JSON.parse(event.errorText), { ...chatError('model-not-found'), detail: 'Endpoint not found for [redacted]' });
   assert.equal(fetch.mock.callCount(), 1);
   assert.ok(!raw.includes(secret));
 });

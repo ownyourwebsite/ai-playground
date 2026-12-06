@@ -152,7 +152,10 @@ test('completed historical results/usage and legacy reasoning are retained, but 
     toolInvocations: [{ toolCallId: 'call', toolName: 'read', state: 'result', args: {}, result: { content: ['historical'] }, outcome: 'success' }],
   } as never);
   raw.sessions[0].messages.push({ id: 'legacy', role: 'assistant', content: '', reasoning: 'partial legacy', reasoningOpen: true } as never);
+  raw.sessions[0].messages.push({ id: 'failed', role: 'assistant', content: '', execution: { ...execution('error'),
+    error: { category: 'provider', message: 'Provider request failed.', retryable: false, detail: 'Bad request\napi_key=leaked' } } } as never);
   const [session] = await importRecovery(parsed(raw));
+  assert.equal(session.messages[3].execution?.error?.detail, 'Bad request api_key=[redacted]', 'an imported detail is cleaned again');
   assert.equal(session.messages[1].execution?.status, 'complete');
   assert.equal(session.messages[1].execution?.continuationPending, false);
   assert.deepEqual(session.messages[1].execution?.usage, { totalTokens: 12 });

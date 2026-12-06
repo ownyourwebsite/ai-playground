@@ -14,7 +14,7 @@ test('installed ai6 route forwards safe real usage, disables hidden retries and 
     req.resume();
     if (fail) {
       res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '60' });
-      res.end(JSON.stringify({ error: { message: 'secret-key=fixture-sensitive', type: 'rate_limit_error' } })); return;
+      res.end(JSON.stringify({ error: { message: 'Rate limited for fixture-key; secret-key=fixture-sensitive', type: 'rate_limit_error' } })); return;
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const chunk = { id: 'chatcmpl_fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture' };
@@ -40,6 +40,8 @@ test('installed ai6 route forwards safe real usage, disables hidden retries and 
     const failed = await (await POST(request())).text();
     assert.ok(failed.includes('provider-rate-limit'));
     assert.ok(!failed.includes('fixture-sensitive'));
+    // The provider's words reach the user with the request's key and credential values redacted.
+    assert.ok(failed.includes('Rate limited for [redacted]; secret-key=[redacted]'), failed);
     assert.equal(calls, 2, 'maxRetries=0: one provider call per browser attempt');
   } finally {
     server.closeAllConnections();

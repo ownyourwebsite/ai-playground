@@ -48,12 +48,18 @@ function providerSignals(error: unknown) {
   const statuses = new Set<number>();
   const seen = new Set<object>();
   let retryAt: number | undefined;
+  // The innermost message: wrappers (retry, no-output, cause chains) come first.
+  let detail: { text: string; depth: number } | undefined;
+  const candidate = (value: string, depth: number) => {
+    if (value.trim() && (!detail || depth > detail.depth)) detail = { text: value.slice(0, 8192), depth };
+  };
   let visited = 0;
   function visit(value: unknown, depth = 0): void {
     if (typeof value !== 'string' && !record(value)) return;
     if (depth > 8 || ++visited > 32) return;
     if (typeof value === 'string') {
       text.push(value.slice(0, 8192).toLowerCase());
+      candidate(value, depth);
       return;
     }
     if (!record(value) || seen.has(value)) return;
@@ -61,6 +67,7 @@ function providerSignals(error: unknown) {
     for (const key of ['message', 'code', 'type', 'name']) {
       if (typeof value[key] === 'string') text.push(value[key].slice(0, 8192).toLowerCase());
     }
+    if (typeof value.message === 'string') candidate(value.message, depth);
     for (const key of ['statusCode', 'status', 'code']) {
       const status = value[key];
       if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) statuses.add(status);
@@ -81,7 +88,43 @@ function providerSignals(error: unknown) {
     }
   }
   visit(error);
-  return { text: text.join('\n'), statuses, retryAt };
+  return { text: text.join('\n'), statuses, retryAt, detail: detail?.text };
+}
+
+const DETAIL_LIMIT = 300;
+// Credentials and opaque payloads that may appear in a provider's error text.
+const REDACTIONS: [RegExp, string][] = [
+  [/\bBearer\s+[^\s"',;]+/gi, 'Bearer [redacted]'],
+  [/\b(?:sk|pk|rk)-[A-Za-z0-9_*-]{8,}/g, '[redacted]'],
+  [/\b(?:gsk|ghp|gho|ghu|ghs|ghr|hf)_[A-Za-z0-9_*]{8,}/g, '[redacted]'],
+  [/\bglpat-[A-Za-z0-9_-]{8,}/g, '[redacted]'],
+  [/\bgithub_pat_[A-Za-z0-9_]{8,}/g, '[redacted]'],
+  [/\bxai-[A-Za-z0-9_*-]{8,}/g, '[redacted]'],
+  [/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]'],
+  [/([?&](?:key|api[_-]?key|token|access[_-]?token|sig|signature)=)[^&\s"']+/gi, '$1[redacted]'],
+  // name=value / name: value where the name ends in a credential word
+  // (api_key, secret-key, x-auth-token; not max_tokens).
+  [/\b([\w-]*(?:key|secret|password|passwd|token|credential|signature|authorization))(\s*[=:]\s*)(?!\[redacted\])[^\s"',;&]+/gi, '$1$2[redacted]'],
+  [/(\/\/)[^/\s:@]+:[^/\s@]+@/g, '$1[redacted]@'],
+  // Long opaque runs: base64 file data, hex digests, unknown token formats.
+  [/[A-Za-z0-9+/=]{40,}/g, '[redacted]'],
+];
+
+/**
+ * The provider's own words for an error, safe to show and to keep in the
+ * chat: the request's keys and anything credential-shaped are redacted, and
+ * the text is one bounded line. Undefined when there is nothing to show.
+ */
+export function providerDetail(value: unknown, secrets: readonly string[] = []): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  let detail = value.slice(0, 4096);
+  for (const secret of secrets) {
+    if (secret.length >= 8) detail = detail.split(secret).join('[redacted]');
+  }
+  for (const [pattern, replacement] of REDACTIONS) detail = detail.replace(pattern, replacement);
+  detail = detail.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!detail) return undefined;
+  return detail.length > DETAIL_LIMIT ? `${detail.slice(0, DETAIL_LIMIT - 1)}…` : detail;
 }
 
 function imageIncompatible(text: string): boolean {
@@ -100,8 +143,18 @@ function imageIncompatible(text: string): boolean {
   });
 }
 
-/** Raw upstream diagnostics are classification input only, never output/logs. */
-export function classifyError(error: unknown, options: { streaming?: boolean } = {}): ChatError {
+/**
+ * Raw upstream diagnostics are classification input, never logged. With
+ * `detail`, the provider's message is also returned, redacted (providerDetail)
+ * with the request's own keys as `secrets`.
+ */
+export function classifyError(error: unknown, options: { streaming?: boolean; detail?: { secrets: readonly string[] } } = {}): ChatError {
+  const classified = classifyProviderError(error, options);
+  if (!options.detail || classified.category === 'private-network') return classified;
+  const detail = providerDetail(providerSignals(error).detail, options.detail.secrets);
+  return detail ? { ...classified, detail } : classified;
+}
+function classifyProviderError(error: unknown, options: { streaming?: boolean }): ChatError {
   const { text, statuses, retryAt } = providerSignals(error);
   // SsrfBlockedError (lib/ssrf) thrown at connect time, e.g. a public host that
   // resolves to a private address. Matched by name/code: this module also runs in the browser.
@@ -127,7 +180,10 @@ export function decodeError(value: unknown): ChatError {
   try {
     const parsed = typeof value === 'string' ? JSON.parse(value) : value;
     if (parsed && Object.hasOwn(messages, parsed.category)) {
-      return chatError(parsed.category, parsed.retryable === true, typeof parsed.retryAt === 'number' && Number.isFinite(parsed.retryAt) ? parsed.retryAt : undefined);
+      const error = chatError(parsed.category, parsed.retryable === true, typeof parsed.retryAt === 'number' && Number.isFinite(parsed.retryAt) ? parsed.retryAt : undefined);
+      // The server already redacted it; bound and clean it again regardless.
+      const detail = providerDetail(parsed.detail);
+      return detail ? { ...error, detail } : error;
     }
   } catch { /* Never expose unknown upstream text. */ }
   return chatError('provider');

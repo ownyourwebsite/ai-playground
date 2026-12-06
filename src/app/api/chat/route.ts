@@ -24,6 +24,8 @@ const RESPONSE_DEADLINE_MS = process.env.VERCEL ? (maxDuration - 10) * 1000 : un
 
 export async function POST(req: Request) {
   const startedAt = Date.now();
+  // Redacted from any provider error text sent back (see providerDetail).
+  const detail = { secrets: ['x-openai-key', 'x-anthropic-key', 'x-groq-key', 'x-custom-key'].map(name => req.headers.get(name) ?? '') };
   const rateLimitError = rateLimitErrorResponse(await checkRateLimit(req, "chat"));
   if (rateLimitError) return rateLimitError;
 
@@ -83,7 +85,7 @@ export async function POST(req: Request) {
       resolvedModel = model || DEFAULT_MODELS[provider];
       languageModel = compatible.chat(resolvedModel);
     } else {
-      return new Response(JSON.stringify({ error: `Provider ${provider} not supported` }), { status: 400 });
+      return Response.json({ error: chatError('request') }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
     }
 
     // Provider-specific options that request visible reasoning ("thinking") on
@@ -169,7 +171,7 @@ export async function POST(req: Request) {
           outputTokenDetails: { reasoningTokens: u.outputTokenDetails.reasoningTokens },
         } };
       },
-      onError: (error: unknown) => JSON.stringify(classifyError(error, { streaming: true })),
+      onError: (error: unknown) => JSON.stringify(classifyError(error, { streaming: true, detail })),
     }), {
       deadlineMs: RESPONSE_DEADLINE_MS === undefined ? undefined : RESPONSE_DEADLINE_MS - (Date.now() - startedAt),
       onDeadline: () => deadline.abort(),
@@ -181,6 +183,6 @@ export async function POST(req: Request) {
     if (error instanceof RequestValidationError) {
       return Response.json({ error: chatError(error.category) }, { status: error.status, headers: { 'Cache-Control': 'no-store' } });
     }
-    return Response.json({ error: classifyError(error) }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
+    return Response.json({ error: classifyError(error, { detail }) }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 }

@@ -43,6 +43,7 @@ export default function ExecutionStatus({ message, onRetry, busy }: { message: M
   const retry = canContinueModel(message);
   return <div className="text-xs mt-2" role={e.status === 'error' ? 'alert' : 'status'}>
     <span className={e.status === 'error' ? 'text-destructive' : 'text-muted-foreground'}>{label}</span>
+    {e.status === 'error' && e.error?.detail && <span className="block mt-1 text-muted-foreground break-words">Provider: {e.error.detail}</span>}
     {retry && <button type="button" disabled={busy || wait > 0} onClick={onRetry} className="block mt-2 border rounded-md px-3 py-1 disabled:opacity-50 cursor-pointer">
       {wait > 0 ? `Retry available in ${wait}s` : 'Retry model step'}
     </button>}

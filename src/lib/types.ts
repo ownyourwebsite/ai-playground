@@ -46,6 +46,8 @@ export type ChatError = {
   message: string;
   retryable: boolean;
   retryAt?: number;
+  /** The provider's own error text, redacted and bounded (see providerDetail). */
+  detail?: string;
   /** Allow-listed diagnostic code only; never a raw provider/storage message. */
   code?: string;
 };

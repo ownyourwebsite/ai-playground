@@ -1,5 +1,6 @@
 import { importSessionsAtomically } from '../db';
 import { storageErrorCode } from '../storageErrors';
+import { providerDetail } from '../chat/errors';
 import type { AttachmentRecord, AttachmentRef, ChatError, Execution, Message, Session, ToolInvocation, Usage } from '../types';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, sniffImageType } from './policy';
 import { exportAttachmentsForSessions } from './store';
@@ -198,11 +199,13 @@ function readUsage(value: unknown): Usage {
 }
 
 function readError(value: unknown): ChatError {
-  const raw = keys(value, ['category', 'message', 'retryable', 'retryAt', 'code']);
+  const raw = keys(value, ['category', 'message', 'retryable', 'retryAt', 'code', 'detail']);
+  const detail = raw.detail !== undefined ? providerDetail(string(raw.detail, 1000)) : undefined;
   return {
     category: choice(raw.category, categories), message: string(raw.message), retryable: boolean(raw.retryable),
     ...(raw.retryAt !== undefined ? { retryAt: number(raw.retryAt) } : {}),
     ...(raw.code !== undefined ? { code: string(raw.code, 100) } : {}),
+    ...(detail ? { detail } : {}),
   };
 }
 
