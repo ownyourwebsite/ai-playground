@@ -190,3 +190,99 @@ test('a failing request after a successful initialize is not retried statelessly
     }
   );
 });
+
+// A legacy server that hands out numbered sessions and can end them.
+function sessionServer() {
+  const server = { issued: 0, live: new Set<string>() };
+  const handler = ({ method, headers }: Sent) => {
+    if (method === 'initialize') {
+      const id = `s${++server.issued}`;
+      server.live.add(id);
+      return Response.json({ result: { protocolVersion: '2025-06-18' } }, { headers: { 'mcp-session-id': id } });
+    }
+    if (!server.live.has(headers['mcp-session-id'])) return Response.json({ error: 'Session not found' }, { status: 404 });
+    return { result: method === 'tools/call' ? { content: [{ type: 'text', text: 'ran' }] } : { tools: [{ name: 'a' }] } };
+  };
+  return { server, handler };
+}
+
+test('an expired session is re-initialized and a read-only request is sent once more', async () => {
+  const url = 'https://expired-read.example/mcp';
+  clearMcpSession(url);
+  const { server, handler } = sessionServer();
+  await withProxy(handler, async (sent) => {
+    try {
+      await initializeMcp(url, {});
+      server.live.clear(); // the server restarted
+      const tools = await listMcpTools(url, {});
+      assert.deepEqual(tools.map(t => t.name), ['a']);
+      const lists = sent.filter(s => s.method === 'tools/list');
+      assert.deepEqual(lists.map(s => s.headers['mcp-session-id']), ['s1', 's2']);
+      const inits = sent.filter(s => s.method === 'initialize');
+      assert.equal(inits.length, 2);
+      assert.ok(inits.every(s => !('mcp-session-id' in s.headers)), 'a new session starts without the old id');
+      const notified = sent.filter(s => s.method === 'notifications/initialized').at(-1)!;
+      assert.equal(notified.headers['mcp-session-id'], 's2');
+    } finally { clearMcpSession(url); }
+  });
+});
+
+test('a session that keeps expiring is retried only once', async () => {
+  const url = 'https://expired-loop.example/mcp';
+  clearMcpSession(url);
+  await withProxy(
+    ({ method }) => method === 'initialize'
+      ? Response.json({ result: {} }, { headers: { 'mcp-session-id': 'gone' } })
+      : method === 'tools/list' ? Response.json({ error: 'Session not found' }, { status: 404 }) : { result: {} },
+    async (sent) => {
+      try {
+        await assert.rejects(listMcpTools(url, {}), /MCP session expired \(tools\/list\)/);
+        assert.equal(sent.filter(s => s.method === 'tools/list').length, 2);
+      } finally { clearMcpSession(url); }
+    }
+  );
+});
+
+test('tools/call on an expired session is never replayed and reports that nothing ran', async () => {
+  const url = 'https://expired-call.example/mcp';
+  clearMcpSession(url);
+  const { server, handler } = sessionServer();
+  await withProxy(handler, async (sent) => {
+    try {
+      await initializeMcp(url, {});
+      server.live.clear();
+      const result = await callMcpTool(url, {}, 'write', {});
+      assert.equal(result.isError, true);
+      assert.match(String(result.content?.[0]?.text), /did not run\..*Nothing was executed\./);
+      assert.equal(sent.filter(s => s.method === 'tools/call').length, 1, 'the call is not replayed');
+      assert.equal(sent.filter(s => s.method === 'initialize').length, 1, 'no session is opened behind the user');
+
+      // The next (separately approved) call opens a new session.
+      const next = await callMcpTool(url, {}, 'write', {});
+      assert.equal(next.isError, undefined);
+      const calls = sent.filter(s => s.method === 'tools/call');
+      assert.deepEqual(calls.map(s => s.headers['mcp-session-id']), ['s1', 's2']);
+    } finally { clearMcpSession(url); }
+  });
+});
+
+test('a tool call whose connection cannot be prepared is reported as not sent', async () => {
+  const url = 'https://unprepared.example/mcp';
+  clearMcpSession(url);
+  await withProxy(
+    () => Response.json({ error: 'Unauthorized' }, { status: 401 }),
+    async (sent) => {
+      try {
+        const result = await callMcpTool(url, {}, 'write', {});
+        assert.equal(result.isError, true);
+        assert.match(String(result.content?.[0]?.text), /could not be prepared \(Proxy error 401.*\), so the tool call was not sent\. Nothing was executed\./);
+        assert.ok(sent.every(s => s.method !== 'tools/call'));
+
+        // A cancelled call stays a cancellation, not a tool result.
+        const controller = new AbortController();
+        controller.abort();
+        await assert.rejects(callMcpTool(url, {}, 'write', {}, controller.signal));
+      } finally { clearMcpSession(url); }
+    }
+  );
+});

@@ -81,6 +81,30 @@ const legacyInitialized = new Set<string>();
 // protocolVersion the server answered with on initialize, keyed by server URL.
 const negotiatedVersions = new Map<string, string>();
 
+/**
+ * A stateful server answered HTTP 404 to a request that carried its session
+ * id: it ended the session (restart, idle expiry) and did not process the
+ * request. Per the Streamable HTTP spec the client must open a new session.
+ */
+export class McpSessionExpiredError extends Error {
+  constructor(method: string) {
+    super(`MCP session expired (${method})`);
+    this.name = "McpSessionExpiredError";
+  }
+}
+
+/**
+ * A tools/call result for a call that never reached the tool: a known outcome
+ * (nothing ran), so the model gets the reason and the turn can continue.
+ */
+export function notExecutedResult(reason: string): McpCallResult {
+  return { isError: true, content: [{ type: "text", text: `${reason} Nothing was executed.` }] };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function clearMcpSession(url: string): void {
   sessionIds.delete(url);
   transportModes.delete(url);
@@ -161,10 +185,12 @@ async function rawSendMcpRequest(
 ): Promise<unknown> {
   const headers: Record<string, string> = { ...(authHeaders || {}) };
 
+  let attachedSession: string | undefined;
   if (options.withSession) {
     const sessionId = sessionIds.get(url);
     if (sessionId && !getHeaderCaseInsensitive(headers, "mcp-session-id")) {
       headers["mcp-session-id"] = sessionId;
+      attachedSession = sessionId;
     }
   }
 
@@ -224,6 +250,15 @@ async function rawSendMcpRequest(
     }
 
     if (!response.ok) {
+      if (response.status === 404 && attachedSession) {
+        void response.body?.cancel().catch(() => {});
+        // Forget it unless a concurrent request already opened a new session.
+        if (sessionIds.get(url) === attachedSession) {
+          sessionIds.delete(url);
+          legacyInitialized.delete(url);
+        }
+        throw new McpSessionExpiredError(method);
+      }
       const errData = (await response.json().catch(() => ({}))) as ProxyErrorBody;
       // The proxy forwards the upstream status as-is; upstream JSON-RPC errors
       // arrive as objects {code, message} — never pass an object to Error().
@@ -286,6 +321,9 @@ async function legacyInitialize(
   authHeaders?: Record<string, string>,
   signal?: AbortSignal
 ): Promise<unknown> {
+  // A new session starts without the old session id (the server issues one).
+  sessionIds.delete(url);
+  legacyInitialized.delete(url);
   const result = await rawSendMcpRequest(
     url,
     authHeaders,
@@ -298,7 +336,7 @@ async function legacyInitialize(
         version: "1.0.0",
       },
     },
-    { withSession: true, protocolVersion: LEGACY_PROTOCOL_VERSION, signal }
+    { withSession: false, protocolVersion: LEGACY_PROTOCOL_VERSION, signal }
   );
 
   // Later requests use the version the server negotiated (it may be older
@@ -329,6 +367,32 @@ async function ensureLegacyInitialized(
 ): Promise<void> {
   if (legacyInitialized.has(url)) return;
   await legacyInitialize(url, authHeaders, signal);
+}
+
+/**
+ * A request on a legacy (session) server. Read-only requests whose session
+ * expired open a new session and are sent once more; tools/call never is.
+ */
+async function legacyRequest(
+  url: string,
+  authHeaders: Record<string, string> | undefined,
+  method: string,
+  params: Record<string, unknown> | undefined,
+  signal?: AbortSignal
+): Promise<unknown> {
+  for (let attempt = 0; ; attempt++) {
+    await ensureLegacyInitialized(url, authHeaders, signal);
+    try {
+      return await rawSendMcpRequest(url, authHeaders, method, params, {
+        withSession: true,
+        protocolVersion: legacyVersionFor(url),
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof McpSessionExpiredError && attempt === 0) continue;
+      throw error;
+    }
+  }
 }
 
 /**
@@ -365,34 +429,48 @@ export async function sendMcpRequest(
 ): Promise<unknown> {
   // Never negotiate/replay after sending an operation. Discovery is read-only.
   if (method === 'tools/call') {
-    signal?.throwIfAborted();
-    if (!transportModes.has(url)) await initializeMcp(url, authHeaders, signal);
-    signal?.throwIfAborted();
+    // Failures before the call is sent are known outcomes: nothing ran.
+    try {
+      signal?.throwIfAborted();
+      if (!transportModes.has(url)) await initializeMcp(url, authHeaders, signal);
+      else if (transportModes.get(url) === 'legacy') await ensureLegacyInitialized(url, authHeaders, signal);
+      signal?.throwIfAborted();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return notExecutedResult(`The MCP connection could not be prepared (${messageOf(error)}), so the tool call was not sent.`);
+    }
     const legacy = transportModes.get(url) !== 'stateless';
-    return rawSendMcpRequest(url, authHeaders, method, params, {
-      withSession: legacy, protocolVersion: legacy ? legacyVersionFor(url) : MCP_PROTOCOL_VERSION, signal,
-    });
+    try {
+      return await rawSendMcpRequest(url, authHeaders, method, params, {
+        withSession: legacy, protocolVersion: legacy ? legacyVersionFor(url) : MCP_PROTOCOL_VERSION, signal,
+      });
+    } catch (error) {
+      // The server had ended the session, so it did not run the call. It is
+      // not replayed: the next call opens a new session after a new approval.
+      if (error instanceof McpSessionExpiredError) {
+        return notExecutedResult('The MCP server had ended its session before this call, so the tool did not run. Calling the tool again opens a new session.');
+      }
+      throw error;
+    }
   }
   // Legacy handshake methods always go direct (no fallback loop).
   if (method === "initialize" || method.startsWith("notifications/")) {
     return rawSendMcpRequest(url, authHeaders, method, params, {
-      withSession: true,
+      withSession: method !== "initialize",
       protocolVersion:
         method === "initialize" ? LEGACY_PROTOCOL_VERSION : legacyVersionFor(url),
+      signal,
     });
   }
 
   const cached = transportModes.get(url);
   if (cached === "legacy") {
-    await ensureLegacyInitialized(url, authHeaders, signal);
-    return rawSendMcpRequest(url, authHeaders, method, params, {
-      withSession: true,
-      protocolVersion: legacyVersionFor(url),
-    });
+    return legacyRequest(url, authHeaders, method, params, signal);
   }
   if (cached === "stateless") {
     return rawSendMcpRequest(url, authHeaders, method, params, {
       withSession: false,
+      signal,
     });
   }
 
@@ -432,11 +510,7 @@ export async function sendMcpRequest(
   }
 
   transportModes.set(url, "legacy");
-  return rawSendMcpRequest(url, authHeaders, method, params, {
-    withSession: true,
-    protocolVersion: legacyVersionFor(url),
-    signal,
-  });
+  return legacyRequest(url, authHeaders, method, params, signal);
 }
 
 /**

@@ -27,7 +27,7 @@ import { getImageSupport, MAX_ATTACHMENTS, MAX_REQUEST_BYTES } from "@/lib/attac
 import { forgetSessionAttachments, loadAttachment, persistSessionWithAttachments, stageAttachments } from "@/lib/attachments/store";
 import { createRecoveryExport, MAX_RECOVERY_BYTES, RecoveryStorageError, RecoveryValidationError } from "@/lib/attachments/recovery";
 import { storageErrorCode } from "@/lib/storageErrors";
-import { callMcpTool } from "@/lib/mcp/client";
+import { callMcpTool, notExecutedResult } from "@/lib/mcp/client";
 import { mcpAuthHeaders, resolveGithubToolArgs, validateToolArgs } from "@/lib/mcp/utils";
 import { assignToolNames } from "@/lib/mcp/toolNames";
 import { filterGithubTools } from "@/lib/mcp/githubTools";
@@ -368,7 +368,8 @@ function WorkspaceContent() {
   const executeToolCall = (messageId: string, toolId: string) => engine.approve(messageId, toolId, async (call, signal) => {
     const current = stateRef.current;
     const server = current.mcpServers.find(s => s.id === call.serverId && s.status === 'connected');
-    if (!server) throw new Error('MCP server unavailable');
+    // Nothing is sent without a connected server: a known outcome, not an unknown one.
+    if (!server) return notExecutedResult('The MCP server for this tool is not connected, so the tool call was not sent.');
     return callMcpTool(server.url, mcpAuthHeaders(server, current.settings.githubPat), call.originalName || call.toolName, call.args, signal);
   }, requestModel);
   const declineToolCall = (messageId: string, toolId: string) => { void engine.decline(messageId, toolId, requestModel); };
