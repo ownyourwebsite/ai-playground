@@ -2,7 +2,7 @@
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-ai--playground.ownyourwebsite.app-6366f1?style=for-the-badge&logo=vercel)](https://ai-playground.ownyourwebsite.app)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Next.js](https://img.shields.io/badge/Next.js-16.3-black)](https://nextjs.org/)
+[![Next.js](https://img.shields.io/badge/Next.js-16.5-black)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue)](https://www.typescriptlang.org/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](.github/CONTRIBUTING.md)
 
@@ -14,13 +14,13 @@ A developer-first, local-first LLM playground that integrates the Model Context 
 - **Human-in-the-loop (HITL):** All MCP tool calls require manual user approval before execution, ensuring full control over what actions the LLM takes on your behalf.
 - **GitHub Write Mode:** Toggle write actions (create/update/delete) for the GitHub MCP to save prompt tokens and fit within lower-tier model limits.
 - **Dynamic Provider & Model Selection:** Define custom model strings for any popular provider, or add entirely custom Base URLs directly in the settings. The UI dynamically detects your configured keys and offers them as selectable models without manual toggling.
-- **Local-First / Private:** All keys, prompt templates, and chat histories are stored inside your browser's **IndexedDB**. Keys are held in memory and forwarded per-request to the model provider — they are never persisted server-side.
+- **Local-First / Private:** All keys, prompt templates, and chat histories are stored inside your browser's **IndexedDB**. Each chat request carries only the selected provider's key; the server forwards it to that provider and never stores it.
 - **Key Remembering & Expiry:** Secrets can stay session-only; timestamped top-level API keys and the GitHub PAT expire after 30 days unless their fields are saved again. Legacy keys without expiry and saved custom-provider keys are not automatically expired.
 - **Real-time Streaming & Metrics:** Smooth stream processing for all providers. Track estimated token usage (including MCP schema overhead) and API latency in real-time.
 - **Local Attachments:** Preview UTF-8 text/source files and PNG/JPEG/WebP images before sending. Image-support hints are optional and dismissible, never permission gates; the provider decides whether to accept images. Provider charges/quotas still apply. See [attachment limits and safety](docs/attachments.md).
 - **Hosted MCP Presets (GitHub):** Wire up the official hosted GitHub copilot MCP endpoint (`https://api.githubcopilot.com/mcp/`) natively using your GitHub PAT.
 - **Custom remote MCPs:** Proxy JSON-RPC requests safely using an SSRF-shielded HTTP proxy.
-- **Developer Diagnostics:** Inspect exact raw payload requests and stream responses. Export fully-typed TypeScript (Vercel AI SDK) and curl commands instantly.
+- **Developer Diagnostics:** Inspect the exact request payload and the response stream events. Export a curl command or a TypeScript (Vercel AI SDK) snippet for the selected provider and model; keys appear only as environment variables, never in the snippet.
 
 ---
 
@@ -41,7 +41,7 @@ Open [http://localhost:3000](http://localhost:3000) to view the workspace.
 #### Deploy your own instance on Vercel
 
 1. Fork this repository, then import your fork into Vercel as a Next.js project. Use the repository root and the default build/output settings; select Node.js **22.x**.
-2. Provider keys are entered in the application's Settings, not committed or added as deployment secrets. For a public instance, configure the optional hosting variables from [the environment example](.env.example): supply both Upstash Redis credentials, set `RATE_LIMIT_REQUIRED=1`, and keep `RATE_LIMIT_FAIL_OPEN=0`. Never enable `ALLOW_PRIVATE_NETWORK` on a public deployment. Keep **Fluid compute** enabled so long chat turns are not cut off at 60 seconds.
+2. Provider keys are entered in the application's Settings, not committed or added as deployment secrets. For a public instance, configure the optional hosting variables from [the environment example](.env.example): supply both Upstash Redis credentials, set `RATE_LIMIT_REQUIRED=1`, and keep `RATE_LIMIT_FAIL_OPEN=0`. For per-visitor quotas on Vercel, also set `RATE_LIMIT_IP_HEADER=x-real-ip` (Vercel overwrites it with the client IP). Never enable `ALLOW_PRIVATE_NETWORK` on a public deployment. Keep **Fluid compute** enabled so long chat turns are not cut off at 60 seconds.
 3. Deploy, open your new URL and configure your providers. Review the [hosting security guidance](.github/SECURITY.md#hosted-deployments--token-passthrough) before accepting other users' keys. Dependency audit results and abuse protections need a separate review; a successful build is not a security certification.
 
 Chats and keys belong to the browser and origin where they were saved; they do not automatically transfer from localhost or the demo to your deployment. The recovery import transfers backed-up chats/files, not provider keys. A hosted instance also cannot reach Ollama on your computer through its own localhost.
@@ -53,10 +53,10 @@ Chats and keys belong to the browser and origin where they were saved; they do n
    - **OpenAI** (`sk-...`)
    - **Anthropic** (`sk-ant-...`)
    - **Groq** (`gsk_...`)
-   - **Ollama** (defaults to local `http://127.0.0.1:11434/api`)
+   - **Ollama** (enter its URL, usually `http://127.0.0.1:11434/api`; Ollama appears in the model picker once a URL is saved)
 
    Default models: `gpt-5.6-luna` (OpenAI), `claude-sonnet-5` (Anthropic), `qwen/qwen3.8-27b` (Groq), `llama3` (Ollama). Focusing a model field fetches the provider's current model list with the key/URL entered so far and offers it as suggestions; any ID can still be typed. A retired or misspelled ID produces an explicit **model not found** error. Custom providers and Ollama are called through the OpenAI-compatible **/chat/completions** endpoint (vLLM, LM Studio, OpenRouter, llama.cpp and similar servers).
-3. **Remember keys on this device** defaults on and stores secrets as plain text in IndexedDB. Turn it off to keep secrets in this tab only; saved provider definitions remain, without their keys. Expiry is checked on load, not a background deletion timer. Saving a top-level key field refreshes its 30-day timestamp; older keys without a timestamp are preserved. Saved custom-provider keys have no per-key expiry.
+3. **Remember keys on this device** defaults on and stores secrets as plain text in IndexedDB. Turn it off to keep secrets in this tab only; saved provider definitions remain, without their keys. Expiry is checked on load, not a background deletion timer. Saving a top-level key field refreshes its 30-day timestamp; older keys without a timestamp are preserved. Saved custom-provider keys have no per-key expiry. Header values of custom MCP servers follow the same setting: with it off only the header names are saved, and remembered values expire after 30 days.
 
 ### 3. Connect GitHub MCP
 
@@ -82,7 +82,8 @@ adding it directly in the right sidebar.
      (e.g. `https://mcp.tavily.com/mcp`).
    - Add whatever **headers** that server's docs require, commonly
      `Authorization: Bearer <your-key>`. Use **"+ Add header"** to add more than
-     one (e.g. an API key header plus a version header).
+     one (e.g. an API key header plus a version header). Values are entered in
+     hidden fields and stored only under **Remember keys on this device**.
 3. Click **Add Remote Server**, then **Connect**. Once connected, the server's
    tools load and become available to the agent.
 4. Edit or delete any custom server later using the pencil / trash icons on its
@@ -100,15 +101,19 @@ adding it directly in the right sidebar.
 ### 5. Interactive Chat & Safety
 
 1. Start a new chat session.
-2. When the LLM decides to use a tool, it will enter a **"Needs Approval"** state.
+2. When the LLM decides to use a tool, it will enter a **"Needs Approval"** state. The card opens with the exact arguments that will be sent.
 3. Review the tool arguments and click **Confirm & Run** to execute the tool or **Deny** to cancel.
+   For the GitHub preset, a missing `owner`/`repo` is filled in only from a `github.com/owner/repo` link you posted, and only when the chat names exactly one repository.
+   A call to an unknown tool or without a required argument is not run ("Not run"): the model gets the reason and corrects the call, within the limit of 10 tool rounds per turn.
 4. Use the **Manual Tool Runner** in the right sidebar to test individual tools with custom JSON arguments before using them in the agentic loop.
 
 #### Background work, recovery, and local saving
 
 - Hiding a browser tab does not cancel an in-progress model response or an approved tool. Unapproved tools continue waiting for your decision, including after reloading.
 - **Stop**, switching chats, or leaving the page stops client-side waiting. A remote write may already have completed: **Outcome unknown** means verify the repository before proposing another write. Model Retry never automatically replays an MCP operation.
-- Stream errors distinguish response-length limits, content filtering, malformed streams, timeouts, and incomplete responses. Partial text and received tool results remain visible.
+- Stream errors distinguish response-length limits, content filtering, malformed streams, timeouts, and incomplete responses. Partial text and received tool results remain visible. Provider errors also show the provider's own message, with keys and credential-shaped text redacted.
+- An answer is never cut off for being long: the browser waits up to 120 s for the response to start, then gives up only after 45 s without any data, and the server sends keep-alives while the model is thinking. On Vercel the server ends a response 10 s before the function limit with a **time limit** message and keeps the partial answer; send "continue" to resume. Self-hosted servers have no such limit.
+- If a stateful MCP server ends its session, the app opens a new one: tool lists are fetched again automatically, while a tool call that hit the expired session is reported as not run and is never replayed.
 - If IndexedDB cannot save, you can continue and switch chats in temporary mode. Unsaved snapshots stay in this tab; **Retry saving** retries chats/settings and reports whether anything remains unsaved. **Download unsaved chats** creates a validated v2 recovery copy with full attachment payloads and no provider credentials. Missing files or recovery limits prevent the download rather than creating an incomplete backup. Closing/reloading the tab can lose unsaved changes; a browser warning is best-effort, not a backup.
 - **Restore backup** is always available in Settings and beside the download action in the storage warning. Select a JSON recovery backup (v1 text-only or v2, **32 MiB maximum**, including base64/whitespace), review chat/message/attachment counts, then explicitly **Import**. Cancel writes nothing. Import atomically creates new copies, leaves original chats, RAM-only chats and settings unchanged, imports no keys and runs no models/tools. Unfinished work in the copies is marked interrupted. Success does not switch chats or disturb the current response/draft; **View restored chat** is an optional, explicit switch.
 - Settings show saving errors instead of reporting success. Keep the same browser origin (scheme, host, and port) and browser profile: changing ports or switching between localhost and 127.0.0.1 uses a different local database. A failed read does not prove deletion. If an upgrade is blocked, close other tabs/windows using that address and retry; do not clear site data. Restarting the development server does not itself delete browser data.
@@ -140,10 +145,11 @@ default and shows a live _"Thinking…"_ placeholder while it is still streaming
 The accordion is fed from two sources:
 
 1. **Reasoning blocks embedded in the text** of local / OpenAI-compatible models
-   (e.g. Ollama). Tags such as `<think>`, `<thinking>`, `<reasoning>`, and
-   `<thought>` are parsed client-side, stripped from the visible answer, and
-   shown under the accordion instead — with a fallback if a tag opens but never
-   closes.
+   (e.g. Ollama). A `<think>`, `<thinking>`, `<reasoning>` or `<thought>` block
+   at the very start of the answer is parsed client-side, removed from the
+   visible answer and shown under the accordion instead. A tag anywhere else is
+   ordinary text, so answers that explain or quote these tags stay intact. If a
+   leading tag never closes, the finished text is shown as the answer.
 2. **Dedicated reasoning stream deltas** from hosted reasoning models — Claude
    adaptive thinking, OpenAI reasoning models, and Groq's Qwen3 thinking. These
    deltas are rendered only inside the accordion and never appear in the main
@@ -200,7 +206,7 @@ For **local development**, all environment variables are optional — the app wo
 | `RATE_LIMIT_MODELS_PER_MINUTE` | `30` | Model-list requests (Settings suggestions, context limit) per 60-second window, per trusted IP or shared bucket. |
 | `RATE_LIMIT_REQUIRED`        | `0`       | Set to `1` on public deployments: absent/incomplete Redis credentials then produce HTTP 503 instead of silently disabling protection.                                                                                                                             |
 | `RATE_LIMIT_FAIL_OPEN`       | `0`       | Configured Redis failures return 503 by default. `1` explicitly permits requests during Redis failures; not recommended for public use. Invalid configuration still fails closed.                                                                                 |
-| `RATE_LIMIT_IP_HEADER`       | _(empty)_ | Operator-selected header containing **one IP**, overwritten by a trusted edge. No header means one shared bucket per scope; visitor forwarding headers are ignored.                                                                                               |
+| `RATE_LIMIT_IP_HEADER`       | _(empty)_ | Operator-selected header containing **one IP**, overwritten by a trusted edge (on Vercel: `x-real-ip`). No header means one shared bucket per scope; visitor forwarding headers are ignored. IPv6 clients are counted per /64 network. |
 | `RATE_LIMIT_TIMEOUT_MS`      | `2000`    | Absolute Redis deadline including response body, in milliseconds; positive integer up to 10000.                                                                                                                                                                   |
 
 > **Rate limiting** uses one atomic Upstash REST transaction for the counter and TTL, with no extra npm dependencies or automatic retries. The 60-second window starts with the first request and is not extended by later requests. Quota exhaustion returns **429** with the remaining window in `Retry-After`; Redis failures return **503** by default. Invalid/incomplete configuration is never silently accepted. All attempts consume quota, including requests later rejected by the handler.
@@ -209,7 +215,7 @@ For **local development**, all environment variables are optional — the app wo
 
 > **Private-network protection (SSRF):** in production every server-side outbound request — MCP proxy, provider base URLs (Ollama, custom) and model lists — must target a public address; DNS answers are re-checked at connect time and redirects are not followed. A hosted app therefore cannot reach Ollama on your computer. For a self-hosted instance next to a local Ollama or LAN server, set `ALLOW_PRIVATE_NETWORK=1`.
 
-> **Function duration:** the chat route declares `maxDuration = 300` seconds and the MCP proxy `90` (a tool call waits up to 60 s). On Vercel Hobby this requires **Fluid compute** (enabled by default on new projects); without it Hobby caps functions at 60 s and long reasoning/tool turns are cut off.
+> **Function duration:** the chat route declares `maxDuration = 300` seconds (the Vercel Hobby maximum with Fluid compute) and the MCP proxy `90` (a tool call waits up to 60 s). On Vercel Pro you may raise the chat route to `800` in `src/app/api/chat/route.ts`. On Vercel the chat stream ends 10 s before `maxDuration` with a typed time-limit message instead of being cut mid-answer; `next start` and Docker have no limit. Fluid compute is enabled by default on new projects; without it Hobby caps functions at 60 s and long reasoning/tool turns are cut off.
 
 ---
 

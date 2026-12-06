@@ -54,7 +54,7 @@ The inspector replaces attachment content with an explicit redaction marker whil
 
 ## Provider behavior
 
-Native OpenAI/Anthropic/Groq image hints use small exact verified model-ID lists. Unknown IDs remain unknown; names are not matched by broad heuristics. These lists are advisory, never a send gate. An advertised image modality does not guarantee account access, model availability or context capacity. Recognized provider refusals distinguish image incompatibility from unavailable models/endpoints without displaying private upstream responses.
+Native OpenAI/Anthropic/Groq image hints use small exact verified model-ID lists. Unknown IDs remain unknown; names are not matched by broad heuristics. These lists are advisory, never a send gate. An advertised image modality does not guarantee account access, model availability or context capacity. Recognized provider refusals distinguish image incompatibility from unavailable models/endpoints. The provider's own error text is shown with the request's keys, credential-shaped values and long opaque strings, such as echoed base64 image data, redacted.
 
 Custom endpoints use the OpenAI-compatible **/chat/completions** API (images as `image_url` data URLs), the API that vLLM, LM Studio, OpenRouter, llama.cpp and similar servers implement. Custom and Ollama image support stays unknown, without requiring explicit compatibility opt-in.
 
