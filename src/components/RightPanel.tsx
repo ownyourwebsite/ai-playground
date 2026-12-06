@@ -20,6 +20,7 @@ import { useWorkspace } from "@/context/WorkspaceContext";
 import { initializeMcp, listMcpTools, callMcpTool, clearMcpSession, McpTool } from "@/lib/mcp/client";
 import { resolveGithubToolArgs } from "@/lib/mcp/utils";
 import { generateCurl, generateTypeScript } from "@/lib/export/snippet";
+import { resolveProviderSelection } from "@/lib/providers";
 import { McpServer } from "@/lib/types";
 
 export default function RightPanel() {
@@ -211,11 +212,15 @@ export default function RightPanel() {
 
   const hasAttachments = messages.some(message => message.attachments?.length);
   const requestHasAttachments = rawRequestJson?.messages.some(message => message.attachments?.length);
+  // The snippet names the selected provider and model, but only references a
+  // key through an environment variable: it is made to be copied and shared.
+  const { key: selectedKey, ...selection } = resolveProviderSelection(selectedModel, settings);
+  const snippetTarget = { ...selection, hasKey: !!selectedKey?.trim() };
   const currentSnippet = hasAttachments
     ? '// Attachment-aware snippet export is not available yet. No runnable request is generated: files must never be silently omitted.'
     : snippetType === "curl"
-      ? generateCurl("openai", selectedModel, messages, settings.openAiKey || "", settings.systemPrompt)
-      : generateTypeScript("openai", selectedModel, messages, settings.systemPrompt);
+      ? generateCurl(snippetTarget, messages, settings.systemPrompt)
+      : generateTypeScript(snippetTarget, messages, settings.systemPrompt);
 
   return (
     <aside className="fixed md:relative inset-y-0 right-0 z-40 w-[280px] sm:w-[300px] xl:w-[350px] border-l border-border bg-sidebar flex flex-col transition-all duration-300 ease-in-out shrink-0 h-full shadow-xl md:shadow-none">

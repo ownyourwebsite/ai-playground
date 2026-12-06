@@ -39,10 +39,10 @@ import { ChatExecution, canContinueModel, type ModelRequest } from "@/lib/chat/e
 import { chatError } from "@/lib/chat/errors";
 import { useChatScroll } from "@/lib/chat/useChatScroll";
 import { contextTokens, formatTokens } from "@/lib/chat/contextUsage";
-import { DEFAULT_MODELS } from "@/lib/providers";
+import { DEFAULT_MODELS, providerRequestHeaders, resolveProviderSelection } from "@/lib/providers";
 import { contextWindowFor, fetchModelList, type ModelProvider } from "@/lib/models/client";
 import { canRetryTool } from "@/lib/chat/toolSafety";
-import { AttachmentRecord, Message, McpServer, McpTool, ToolInvocation, AppSettings, SavedProvider, ChatRequestBody, ChatError } from "@/lib/types";
+import { AttachmentRecord, Message, McpServer, McpTool, ToolInvocation, SavedProvider, ChatRequestBody, ChatError } from "@/lib/types";
 
 const MODEL_ACTION_CLASS = "text-[10px] font-bold text-muted-foreground hover:text-foreground uppercase tracking-tight px-2 py-1 rounded bg-muted/30 hover:bg-muted/50 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
 
@@ -139,31 +139,6 @@ function WorkspaceContent() {
     s.preset === 'github' ? filterGithubTools(s.tools || [], settings.githubWriteMode === true) : s.tools || []);
   const estimatedToolsTokenCount = Math.round(JSON.stringify(allEnabledToolsList).length / 4);
 
-  // Map selectedModel (UI option) to AI SDK provider & model
-  const getProviderAndModel = (uiModel: string, currentSettings: AppSettings) => {
-    if (uiModel.startsWith("custom-") && uiModel !== "custom") {
-      const id = uiModel.slice(7);
-      const found = currentSettings.savedProviders?.find((p: SavedProvider) => p.id === id);
-      if (found) {
-        return { provider: "custom", model: found.model || "custom" };
-      }
-    }
-    switch (uiModel) {
-      case "openai":
-        return { provider: "openai", model: currentSettings.openAiModel || DEFAULT_MODELS.openai };
-      case "anthropic":
-        return { provider: "anthropic", model: currentSettings.anthropicModel || DEFAULT_MODELS.anthropic };
-      case "groq":
-        return { provider: "groq", model: currentSettings.groqModel || DEFAULT_MODELS.groq };
-      case "ollama":
-        return { provider: "ollama", model: currentSettings.ollamaModel || DEFAULT_MODELS.ollama };
-      case "custom":
-        return { provider: "custom", model: currentSettings.customModel || "custom" };
-      default:
-        return { provider: "openai", model: uiModel };
-    }
-  };
-
   const activeOptions = useMemo(() => {
     const options: { value: string; label: string }[] = [];
     if (settings.customKey || settings.customBaseUrl) {
@@ -202,16 +177,11 @@ function WorkspaceContent() {
     settings.ollamaModel,
   ]);
   const providerUnavailable = !activeOptions.some(option => option.value === selectedModel);
-  const selectedProvider = getProviderAndModel(selectedModel, settings);
+  const selectedProvider = resolveProviderSelection(selectedModel, settings);
   const imageSupport = getImageSupport(selectedProvider.provider, selectedProvider.model);
   const hasImages = draftAttachments.some(file => file.kind === 'image') || messages.some(message => message.attachments?.some(file => file.kind === 'image'));
-  const savedSelection = selectedModel.startsWith('custom-') ? settings.savedProviders?.find(provider => provider.id === selectedModel.slice(7)) : undefined;
-  const selectedEndpoint = selectedProvider.provider === 'custom'
-    ? (selectedModel.startsWith('custom-') ? savedSelection?.baseUrl : settings.customBaseUrl)
-    : selectedProvider.provider === 'ollama' ? settings.ollamaUrl : undefined;
-  const selectedKey = selectedProvider.provider === 'custom'
-    ? (selectedModel.startsWith('custom-') ? savedSelection?.key : settings.customKey)
-    : ({ openai: settings.openAiKey, anthropic: settings.anthropicKey, groq: settings.groqKey } as Record<string, string | undefined>)[selectedProvider.provider];
+  const selectedEndpoint = selectedProvider.baseUrl;
+  const selectedKey = selectedProvider.key;
   const imageHintSelection = imageHintIdentity(selectedProvider.provider, selectedProvider.model, selectedEndpoint);
   const contextUsed = contextTokens(messages);
   const hasContextUsage = contextUsed !== undefined;
@@ -309,8 +279,8 @@ function WorkspaceContent() {
   }, [engine, hasUnsavedSettings]);
   const requestModel: ModelRequest = async (signal, history, attemptId) => {
     const current = stateRef.current;
-    const { provider, model } = getProviderAndModel(current.selectedModel, current.settings);
-    const saved = current.selectedModel.startsWith('custom-') ? current.settings.savedProviders?.find(p => p.id === current.selectedModel.slice(7)) : undefined;
+    const selection = resolveProviderSelection(current.selectedModel, current.settings);
+    const { provider, model } = selection;
     const serverTools = current.mcpServers.filter(s => s.status === 'connected').map(server => ({ server,
       tools: server.preset === 'github' ? filterGithubTools(server.tools || [], current.settings.githubWriteMode === true) : server.tools || [] }));
     const providerName = assignToolNames(serverTools.map(({ server, tools }) => ({ id: server.id, name: server.name, tools })));
@@ -341,18 +311,16 @@ function WorkspaceContent() {
       })));
     } catch { return rejectAttachment('An attachment is unavailable in local storage. Use Settings → Restore backup, or reattach the original file in a new chat. Nothing was sent to the provider; files were not omitted.'); }
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    const body: ChatRequestBody = { provider, model, systemPrompt: current.settings.systemPrompt, ollamaUrl: current.settings.ollamaUrl,
-      messages: requestMessages, enabledTools };
+    const body: ChatRequestBody = { provider, model, systemPrompt: current.settings.systemPrompt,
+      ...(provider === 'ollama' && selection.baseUrl ? { ollamaUrl: selection.baseUrl } : {}), messages: requestMessages, enabledTools };
     const json = JSON.stringify(body);
     if (new TextEncoder().encode(json).byteLength > MAX_REQUEST_BYTES) return rejectAttachment('This conversation exceeds the 4 MB request limit, including file data and history. Start a new chat or use smaller files. Nothing was truncated or sent to the provider.');
     // Keep the inspector useful without retaining/rendering a second base64 copy.
     setRawRequestJson({ ...body, messages: body.messages.map(m => ({ ...m,
       ...(m.attachments ? { attachments: m.attachments.map(a => ({ ...a, data: `[Content redacted from inspector; ${a.size} bytes included in request]` })) } : {}) })) });
     const response = await fetch('/api/chat', { method: 'POST', signal,
-      headers: { 'Content-Type': 'application/json', 'x-chat-attempt-id': attemptId,
-        'x-openai-key': current.settings.openAiKey || '', 'x-anthropic-key': current.settings.anthropicKey || '',
-        'x-groq-key': current.settings.groqKey || '', 'x-custom-key': saved?.key || current.settings.customKey || '',
-        'x-custom-base-url': saved?.baseUrl || current.settings.customBaseUrl || '' }, body: json });
+      // Only the selected provider's credentials leave the browser.
+      headers: { 'Content-Type': 'application/json', 'x-chat-attempt-id': attemptId, ...providerRequestHeaders(selection) }, body: json });
     if (!signal.aborted) setRawResponseJson({ status: response.status });
     return response;
   };
