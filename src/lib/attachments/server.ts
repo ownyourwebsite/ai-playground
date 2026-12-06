@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { ImagePart, TextPart } from 'ai';
-import type { AttachmentRecord, ChatRequestBody, GitHubContext } from '../types';
+import type { AttachmentRecord, ChatRequestBody } from '../types';
 import { chatError } from '../chat/errors';
 import {
   MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_MESSAGE_BYTES, MAX_REQUEST_BYTES, MAX_TEXT_BYTES,
@@ -25,7 +25,7 @@ export class AttachmentValidationError extends Error {
   }
 }
 
-export type ValidatedChatRequest = ChatRequestBody & { githubContext?: GitHubContext };
+export type ValidatedChatRequest = ChatRequestBody;
 
 function invalid(): never { throw new AttachmentValidationError(); }
 function tooLarge(): never { throw new AttachmentValidationError(413); }
@@ -240,15 +240,9 @@ export function validateChatRequest(input: unknown): ValidatedChatRequest {
     }
     if (tool.inputSchema !== undefined) validateToolSchema(tool.inputSchema);
   }
-  if (input.githubContext !== undefined) {
-    if (!object(input.githubContext) || typeof input.githubContext.owner !== 'string' ||
-        typeof input.githubContext.repo !== 'string' ||
-        (input.githubContext.branch !== undefined && typeof input.githubContext.branch !== 'string')) invalidRequest();
-  }
   return { provider: input.provider, model, messages, enabledTools,
     ...(input.systemPrompt !== undefined ? { systemPrompt: input.systemPrompt } : {}),
     ...(input.ollamaUrl !== undefined ? { ollamaUrl: input.ollamaUrl } : {}),
-    ...(input.githubContext !== undefined ? { githubContext: input.githubContext } : {}),
     ...(input.imageSupportAcknowledged !== undefined ? { imageSupportAcknowledged: input.imageSupportAcknowledged } : {}),
   } as ValidatedChatRequest;
 }

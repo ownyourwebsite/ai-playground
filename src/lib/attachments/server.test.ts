@@ -121,7 +121,7 @@ test('attachments: strict metadata and shapes, duplicate IDs, no non-user attach
     { ...body(), messages: [null] }, { ...body(), messages: [{ role: 'user', content: [{ type: 'image', image: 'http://secret' }] }] },
     { ...body(), provider: {} }, { ...body(), provider: 'constructor' }, { ...body(), model: {} },
     { ...body(), enabledTools: null }, { ...body(), enabledTools: [null] }, { ...body(), systemPrompt: [] },
-    { ...body(), githubContext: {} }, { ...body(), messages: [{ role: 'assistant', content: '', toolInvocations: [null] }] },
+    { ...body(), messages: [{ role: 'assistant', content: '', toolInvocations: [null] }] },
   ]) badRequest(() => validateChatRequest(input));
 });
 

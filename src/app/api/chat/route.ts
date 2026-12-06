@@ -1,6 +1,5 @@
 import { chatError, classifyError } from '@/lib/chat/errors';
 import { AttachmentValidationError, RequestValidationError, readChatRequest } from '@/lib/attachments/server';
-import type { ChatRequestTool } from '@/lib/types';
 import { normalizeOllamaBaseUrl } from '@/lib/chat/ollama';
 import { withKeepAlive } from '@/lib/chat/keepAlive';
 import { TOOL_TRANSCRIPT_NOTE, toModelMessages } from '@/lib/chat/history';
@@ -23,15 +22,13 @@ export const maxDuration = 300;
 // (`next start`, Docker) have no such limit and get no deadline.
 const RESPONSE_DEADLINE_MS = process.env.VERCEL ? (maxDuration - 10) * 1000 : undefined;
 
-type IncomingTool = ChatRequestTool;
-
 export async function POST(req: Request) {
   const startedAt = Date.now();
   const rateLimitError = rateLimitErrorResponse(await checkRateLimit(req, "chat"));
   if (rateLimitError) return rateLimitError;
 
   try {
-    const { messages, provider, model, systemPrompt, ollamaUrl, enabledTools, githubContext } = await readChatRequest(req);
+    const { messages, provider, model, systemPrompt, ollamaUrl, enabledTools } = await readChatRequest(req);
 
     const hasTools = enabledTools && Array.isArray(enabledTools) && enabledTools.length > 0;
 
@@ -117,46 +114,26 @@ export async function POST(req: Request) {
     // ollama / custom intentionally get no providerOptions: local models embed
     // <think> tags in the text channel, and custom endpoints are unknown.
 
-    // Without tools in this request, earlier tool activity is sent as text.
-    const { messages: coreMessages, transcribedTools } = toModelMessages(messages, hasTools);
+    // Earlier activity of tools this request does not define is sent as text.
+    const { messages: coreMessages, transcribedTools } = toModelMessages(messages, new Set(enabledTools.map(tool => tool.name)));
 
     // Dynamic tools declaration
     const tools: Record<string, { description: string; inputSchema: ReturnType<typeof jsonSchema> }> = Object.create(null);
     let toolsContext = "";
 
     if (hasTools) {
-      toolsContext = "\n\nYou have access to the following tools:\n";
-
-      enabledTools.forEach((tool: IncomingTool) => {
+      for (const tool of enabledTools) {
         // Structural validation is complete. Preserve types, tuples, boolean
         // subschemas, references and extensions; never guess provider semantics.
         const schema = tool.inputSchema ?? { type: 'object', properties: {}, required: [] };
-        const params = schema.properties ? Object.keys(schema.properties).join(', ') : 'none';
-
-        let description = tool.description || 'No description provided';
-
-        // GitHub tools are identified by their originating server (serverId),
-        // falling back to the owner/repo schema heuristic for clients that do
-        // not send serverId. The heuristic alone misfires on non-GitHub MCPs
-        // (GitLab/Gitea) whose tools also use owner/repo parameters.
-        const isGithubTool =
-          tool.serverId === 'github' ||
-          (!tool.serverId && !!schema.properties && ('owner' in schema.properties || 'repo' in schema.properties));
-
-        if (isGithubTool && githubContext) {
-          const repoNote = `\nRepository context is available: owner=${githubContext.owner}, repo=${githubContext.repo}.\nUse these exact argument keys. Required: ${schema.required?.join(', ') || 'none'}. ${(tool.originalName ?? tool.name) === 'get_file_contents' ? 'For the repository README, path is README.md.' : ''}`;
-          description += repoNote;
-        }
-
-        toolsContext += `- ${tool.name}: ${description} (Parameters: ${params})\n`;
-
         tools[tool.name] = {
-          description,
+          description: tool.description || 'No description provided',
           inputSchema: jsonSchema(schema as JSONSchema7),
         };
-      });
-
-      toolsContext += "\nCRITICAL INSTRUCTION: If the user asks you to perform a task that requires one of these tools, YOU MUST use the proper tool calling format to execute it. Pay close attention to the EXACT parameter names required by each tool. For GitHub tools, you usually need 'owner', 'repo', and 'path'. Do not hallucinate or omit them.";
+      }
+      // Names, descriptions and schemas reach the provider as tool definitions.
+      // The prompt adds only the policy, not a second copy of every tool.
+      toolsContext = "\n\nTools from the user's connected MCP servers are available. Use the exact parameter names of each tool's schema. Take argument values from the conversation; when a required value is missing, ask the user instead of guessing it.";
       toolsContext += "\nEvery tool call needs explicit user approval. If an edit request is incomplete or ambiguous, ask what to change instead of inventing text. A stopped request or unknown tool outcome does NOT prove that a remote action failed. Verify the remote state with a read tool before proposing another write; never automatically replay a possibly completed write.";
     }
 

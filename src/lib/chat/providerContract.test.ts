@@ -398,13 +398,27 @@ test('history: with no tools connected, earlier tool activity is sent as text, n
       assert.ok(serialized.includes('Calling the tool'), 'the assistant text is kept');
       assert.ok(serialized.includes('[Earlier tool call: github_get_file_contents {\\"path\\":\\"README.md\\"}]'), serialized);
       assert.ok(serialized.includes('[Tool result: {\\"ok\\":true}]'));
-      assert.ok(serialized.includes('no tools are connected now'), 'the model is told why the transcript is text');
+      assert.ok(serialized.includes('because those tools are not available now'), 'the model is told why the transcript is text');
       assert.ok(!serialized.includes(SECRET_THOUGHT));
     });
   }
 });
 
-test('MCP tool names with provider-safe characters pass through unchanged and keep the README hint', async (t) => {
+test('history: a call to a tool this request no longer defines is sent as text, defined tools stay tool blocks', async (t) => {
+  const otherTool = { name: 'notes_search', originalName: 'search', serverId: 'notes', description: 'Search notes', inputSchema: { type: 'object' } };
+  for (const provider of PROVIDERS) {
+    await t.test(provider, async (sub) => {
+      const { calls, send } = await harness(sub, provider);
+      assertCleanStream(await send({ messages: history, enabledTools: [otherTool] }));
+      const serialized = JSON.stringify(calls[0].body);
+      assert.ok(!serialized.includes('call_fixture'), 'no tool block names the disconnected tool');
+      assert.ok(serialized.includes('[Earlier tool call: github_get_file_contents {\\"path\\":\\"README.md\\"}]'), serialized);
+      assert.ok(serialized.includes('notes_search'), 'the connected tool is still defined');
+    });
+  }
+});
+
+test('MCP tool names and descriptions pass through unchanged, and the prompt holds no second copy of the tools', async (t) => {
   const enabledTools = [
     { name: 'github_get_file_contents', originalName: 'get_file_contents', serverId: 'github', description: 'Read a file',
       inputSchema: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, path: { type: 'string' } }, required: ['owner', 'repo', 'path'] } },
@@ -414,14 +428,15 @@ test('MCP tool names with provider-safe characters pass through unchanged and ke
   for (const provider of PROVIDERS) {
     await t.test(provider, async (sub) => {
       const { calls, send } = await harness(sub, provider);
+      // An old client's repository hint is ignored, never injected into descriptions.
       assertCleanStream(await send({ enabledTools, githubContext: { owner: 'octo', repo: 'hello' } }));
       const tools = (calls[0].body.tools as Json[]).map(tool => tool.function ?? tool);
       assert.deepEqual(tools.map(tool => tool.name), ['github_get_file_contents', 'github_list_issues']);
-      assert.match(tools[0].description, /^Read a file/);
-      assert.match(tools[0].description, /owner=octo, repo=hello/);
-      assert.match(tools[0].description, /For the repository README, path is README\.md\./);
-      assert.match(tools[1].description, /owner=octo, repo=hello/);
-      assert.ok(!tools[1].description.includes('README.md'), 'the README hint is only for get_file_contents');
+      assert.deepEqual(tools.map(tool => tool.description), ['Read a file', 'List issues']);
+      const serialized = JSON.stringify(calls[0].body);
+      assert.equal(serialized.split('Read a file').length - 1, 1, 'each description is sent once, in its tool definition');
+      assert.ok(!serialized.includes('octo'));
+      assert.ok(serialized.includes("Tools from the user's connected MCP servers are available."));
     });
   }
 });

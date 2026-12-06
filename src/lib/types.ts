@@ -177,12 +177,6 @@ export type AppSettings = {
   settingsVersion?: number;
 };
 
-export type GitHubContext = {
-  owner: string;
-  repo: string;
-  branch?: string;
-};
-
 /** A tool definition sent to the chat API (for the raw request inspector). */
 export type ChatRequestTool = {
   name: string;
