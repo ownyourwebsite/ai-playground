@@ -2,6 +2,7 @@ import type { AttachmentRef, ChatError, Execution, Message, ToolInvocation, Usag
 import { parseReasoning, stripOpenReasoningTag } from '../reasoning';
 import { chatError, decodeError, retryAfter, retryDelay } from './errors';
 import { storageErrorCode } from '../storageErrors';
+import { recordEvent, responseRecord, type ResponseRecord } from './inspector';
 
 export type ModelRequest = (signal: AbortSignal, history: Message[], attemptId: string) => Promise<Response>;
 type Hooks = {
@@ -10,6 +11,8 @@ type Hooks = {
   storage?: (error: ChatError | undefined, unsaved: number) => void;
   prepareTool?: (call: ToolInvocation, history: Message[]) => ToolInvocation;
   visible?: () => boolean;
+  /** Called once per model request when it ends, for the response inspector. */
+  inspect?: (record: ResponseRecord) => void;
 };
 const terminal = new Set(['error', 'cancelled', 'interrupted']);
 const id = () => crypto.randomUUID();
@@ -300,6 +303,8 @@ export class ChatExecution {
         const headersDeadline = setTimeout(expire, this.timeouts.requestMs);
         const refreshIdle = () => { clearTimeout(idle); idle = setTimeout(expire, this.timeouts.idleMs); };
         let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        const inspection = responseRecord(attemptId);
+        let dispatched = false;
         try {
           await this.checkpoint();
           if (!current()) return;
@@ -312,7 +317,9 @@ export class ChatExecution {
           if (controller.signal.aborted) throw failure ?? chatError('timeout');
           // No publish/callback/await between the final gate and request dispatch.
           this.messages = this.messages.map(m => m.id === messageId ? { ...m, execution: { ...m.execution!, requestSent: true } } : m);
+          dispatched = true;
           const response = await request(controller.signal, history, attemptId);
+          inspection.status = response.status;
           clearTimeout(headersDeadline);
           refreshIdle();
           if (!current()) { await response.body?.cancel(); return; }
@@ -334,6 +341,7 @@ export class ChatExecution {
             try { e = JSON.parse(raw); }
             catch { failure = chatError('protocol'); return; }
             if (!e || typeof e.type !== 'string') { failure = chatError('protocol'); return; }
+            recordEvent(inspection, e);
             if (e.type === 'error') { failure = decodeError(e.errorText); return; }
             if (e.type === 'abort') { failure = chatError('interrupted'); return; }
             if (e.type === 'finish') {
@@ -381,6 +389,8 @@ export class ChatExecution {
           clearTimeout(headersDeadline); clearTimeout(idle);
           await reader?.cancel().catch(() => {});
           this.controllers.delete(controller);
+          if (dispatched) this.hooks.inspect?.({ ...inspection, durationMs: Date.now() - startedAt,
+            ...(!current() ? { stopped: true as const } : failure ? { error: failure } : {}) });
         }
         if (!current()) return;
         const parsed = parseReasoning(content);

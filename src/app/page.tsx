@@ -220,6 +220,7 @@ function WorkspaceContent() {
 
   const [engine] = useState(() => new ChatExecution({
     publish(next, busy) { setMessages(next); setIsLoading(busy); },
+    inspect(record) { setRawResponseJson(record); },
     storage(error, count) { setStorageError(error); setUnsavedCount(count); },
     async persist(next, sessionId) {
       if (!sessionId || !next.some(m => m.role === 'user')) return;
@@ -316,7 +317,6 @@ function WorkspaceContent() {
     const response = await fetch('/api/chat', { method: 'POST', signal,
       // Only the selected provider's credentials leave the browser.
       headers: { 'Content-Type': 'application/json', 'x-chat-attempt-id': attemptId, ...providerRequestHeaders(selection) }, body: json });
-    if (!signal.aborted) setRawResponseJson({ status: response.status });
     return response;
   };
   const stopGeneration = () => engine.stop();

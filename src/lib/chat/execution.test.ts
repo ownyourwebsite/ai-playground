@@ -5,6 +5,7 @@ import { chatError, classifyError, retryDelay } from './errors';
 import { canRetryTool } from './toolSafety';
 import { prepareToolCall } from '../mcp/utils';
 import type { AttachmentRef, Message } from '../types';
+import type { ResponseRecord } from './inspector';
 
 const stream = (...events: unknown[]) => new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''));
 const finish = { type: 'finish', finishReason: 'stop', messageMetadata: { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, inputTokenDetails: { cacheReadTokens: 4 }, outputTokenDetails: { reasoningTokens: 2 } } } };
@@ -815,4 +816,37 @@ test('a model that keeps sending invalid calls stops at the step limit', async (
   assert.equal(last.execution?.status, 'interrupted');
   assert.equal(last.execution?.interruption, 'step-limit');
   assert.equal(engine.busy, false);
+});
+
+test('the response inspector gets each request once: status, merged events, and how it ended', async () => {
+  const records: ResponseRecord[] = [];
+  const engine = new ChatExecution({ publish() {}, async persist() {}, inspect: record => records.push(record) });
+  engine.reset('s', [user]);
+  await engine.start(async () => stream({ type: 'start' }, { type: 'text-delta', id: 't', delta: 'Hel' }, { type: 'text-delta', id: 't', delta: 'lo' }, finish));
+  assert.equal(records.length, 1);
+  assert.equal(records[0].status, 200);
+  assert.deepEqual(records[0].events, [{ type: 'start' }, { type: 'text-delta', id: 't', delta: 'Hello' }, finish]);
+  assert.equal(records[0].attemptId, engine.messages.at(-1)!.execution!.attemptId);
+  assert.equal(records[0].error, undefined);
+  assert.equal(typeof records[0].durationMs, 'number');
+
+  await engine.start(async () => Response.json({ error: chatError('quota') }, { status: 402 }));
+  assert.equal(records.at(-1)!.status, 402);
+  assert.equal(records.at(-1)!.error?.category, 'quota');
+
+  let started!: () => void;
+  const streaming = new Promise<void>(resolve => { started = resolve; });
+  const pending = engine.start(async signal => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"text-delta","id":"t","delta":"partial"}\n\n'));
+      started();
+      signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+    },
+  })));
+  await streaming; await new Promise(resolve => setTimeout(resolve, 10));
+  engine.stop();
+  await pending;
+  assert.equal(records.at(-1)!.stopped, true);
+  assert.equal(records.at(-1)!.error, undefined, 'a stop is not reported as a network failure');
+  assert.deepEqual(records.at(-1)!.events, [{ type: 'text-delta', id: 't', delta: 'partial' }]);
 });
