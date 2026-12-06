@@ -310,6 +310,29 @@ test('the server time limit ends the turn with its own message and keeps the par
   assert.equal(last.content, 'half an answer');
   assert.equal(canContinueModel(last), true, 'the user can continue the turn');
 });
+test('reasoning tags: a leading block is split, later tags stay text, an unclosed tag is shown once', async () => {
+  const run = async (...events: unknown[]) => {
+    const { engine } = setup();
+    await engine.start(async () => stream(...events));
+    return engine.messages.at(-1)!;
+  };
+  const split = await run({ type: 'text-delta', delta: '<think>plan</think>Wrap thoughts in `<think>` tags.' }, finish);
+  assert.equal(split.reasoning, 'plan');
+  assert.equal(split.content, 'Wrap thoughts in `<think>` tags.');
+
+  const unclosed = await run({ type: 'reasoning-start' }, { type: 'reasoning-delta', delta: 'API thought' }, { type: 'reasoning-end' },
+    { type: 'text-delta', delta: '<think>The whole answer, never closed' }, finish);
+  assert.equal(unclosed.execution?.status, 'complete');
+  assert.equal(unclosed.content, 'The whole answer, never closed');
+  assert.equal(unclosed.reasoning, 'API thought', 'the answer text is not duplicated in the reasoning panel');
+  assert.equal(unclosed.reasoningOpen, false);
+
+  const interrupted = await run({ type: 'text-delta', delta: '<think>half a thought' });
+  assert.equal(interrupted.execution?.error?.category, 'interrupted');
+  assert.equal(interrupted.content, '', 'unfinished thinking is not presented as an answer');
+  assert.equal(interrupted.reasoning, 'half a thought');
+  assert.equal(interrupted.reasoningOpen, false);
+});
 test('maximum two autoretries, Redis 503 is not quota, finish length usage stays in ledger', async () => {
   const { engine } = setup();
   let count = 0;

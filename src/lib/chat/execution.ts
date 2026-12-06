@@ -380,7 +380,13 @@ export class ChatExecution {
         }
         if (!current()) return;
         const parsed = parseReasoning(content);
-        this.patch(messageId, { content: parsed.isOpen ? stripOpenReasoningTag(content) : parsed.cleanText, reasoningOpen: false });
+        // A finished answer whose reasoning tag never closed is the answer
+        // itself (some models never close it): show it once, as text, not also
+        // in the reasoning panel. An interrupted stream keeps its partial
+        // thinking in the panel instead of presenting it as an answer.
+        this.patch(messageId, parsed.isOpen && !failure
+          ? { content: stripOpenReasoningTag(content), reasoning, reasoningOpen: false }
+          : { content: parsed.cleanText, reasoningOpen: false });
         this.execution(messageId, { durationMs: Date.now() - startedAt, usage });
         if (!failure) {
           calls = calls.map(call => this.hooks.prepareTool?.(call, history) ?? { ...call, state: 'needs-approval' });

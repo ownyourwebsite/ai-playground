@@ -2,16 +2,20 @@
  * Utilities for detecting, parsing and separating LLM "thinking" / reasoning
  * blocks from the final response text.
  *
- * Reasoning is commonly emitted inside tags such as `<think>...</think>` or
- * `<thought>...</thought>`. Some providers expose it on a dedicated field
- * (e.g. `reasoning` / `reasoning_content`). This module handles both cases and
- * is resilient to partially-streamed (unclosed) tags.
+ * Models that think in the text channel (local models via Ollama, some
+ * OpenAI-compatible endpoints) open their answer with `<think>…</think>` or a
+ * similar tag. Hosted providers stream reasoning on a dedicated channel
+ * instead. This module handles both, and partially streamed (unclosed) tags.
+ *
+ * Only a tag at the very start of the answer (after optional whitespace) is a
+ * reasoning block. Anywhere else it is ordinary text: an answer that explains
+ * `<think>` tags, or shows them in code, must be displayed as written.
  */
 
 export type ReasoningParseResult = {
   /** Extracted reasoning text, or `null` when none was found. */
   reasoning: string | null;
-  /** The original text with any reasoning blocks removed. */
+  /** The original text with the reasoning block removed. */
   cleanText: string;
   /**
    * True while a reasoning tag has opened but not yet closed (still streaming).
@@ -21,16 +25,24 @@ export type ReasoningParseResult = {
   isOpen: boolean;
 };
 
-// Ordered from most specific to least; the earliest opening tag wins.
-// Longer variants (e.g. `<thinking>`) are matched before their prefixes
-// (`<think`) so closing tags like `</thinking>` resolve correctly instead of
-// leaving the block permanently "open" and swallowing the final answer.
-const REASONING_TAGS: { open: string; close: string }[] = [
-  { open: "<thinking", close: "</thinking>" },
-  { open: "<reasoning", close: "</reasoning>" },
-  { open: "<thought", close: "</thought>" },
-  { open: "<think", close: "</think>" },
-];
+// Longer names first, so `<thinking>` is not read as `<think` + "ing>".
+// The name must end at whitespace, `>` or (while streaming) the end of text.
+const OPENING_TAG = /^\s*<(thinking|reasoning|thought|think)(?=[\s>]|$)/;
+
+function leadingTag(text: string) {
+  const match = OPENING_TAG.exec(text);
+  if (!match) return null;
+  const nameEnd = match[0].length;
+  // The `>` closing the opening tag itself, on the same line.
+  const rest = /^[^<>\n]*>/.exec(text.slice(nameEnd));
+  return {
+    start: nameEnd - match[1].length - 1,
+    // Content starts after `>` (or after the name while `>` is still missing,
+    // so a malformed tag never swallows the text that follows it).
+    contentStart: rest ? nameEnd + rest[0].length : nameEnd,
+    close: `</${match[1]}>`,
+  };
+}
 
 /**
  * Parse reasoning from a message string.
@@ -39,10 +51,10 @@ const REASONING_TAGS: { open: string; close: string }[] = [
  * `reasoning` / `reasoning_content`) it takes precedence and `text` is treated
  * as already-clean.
  *
- * Streaming resilience: if an opening tag is present but its closing tag has
- * not arrived yet, everything from the content start is treated as (partial)
- * reasoning, removed from `cleanText`, and flagged via `isOpen` so the UI can
- * update live as tokens stream in.
+ * Streaming resilience: if the opening tag is present but its closing tag has
+ * not arrived yet, everything after it is treated as (partial) reasoning,
+ * removed from `cleanText`, and flagged via `isOpen` so the UI can update live
+ * as tokens stream in.
  */
 export function parseReasoning(
   text: string,
@@ -54,67 +66,30 @@ export function parseReasoning(
     return { reasoning: providedReasoning, cleanText: sourceText, isOpen: false };
   }
 
-  // Find the earliest opening tag across all supported tag names.
-  let bestStart = -1;
-  let bestTag: { open: string; close: string } | null = null;
-
-  for (const tag of REASONING_TAGS) {
-    const idx = sourceText.indexOf(tag.open);
-    if (idx !== -1 && (bestStart === -1 || idx < bestStart)) {
-      bestStart = idx;
-      bestTag = tag;
-    }
-  }
-
-  if (!bestTag) {
+  const tag = leadingTag(sourceText);
+  if (!tag) {
     return { reasoning: null, cleanText: sourceText, isOpen: false };
   }
 
-  // Content starts right after the opening tag's `>` (or right after the tag
-  // name if the `>` hasn't streamed in yet).
-  const openEnd = sourceText.indexOf(">", bestStart);
-  const contentStart = openEnd === -1 ? bestStart + bestTag.open.length : openEnd + 1;
-  const closeIdx = sourceText.indexOf(bestTag.close, contentStart);
-
-  let reasoning: string | null;
-  let cleanText: string;
-  let isOpen: boolean;
-
-  if (closeIdx !== -1) {
-    reasoning = sourceText.slice(contentStart, closeIdx).trim();
-    cleanText = sourceText.slice(0, bestStart) + sourceText.slice(closeIdx + bestTag.close.length);
-    isOpen = false;
-  } else {
-    // Unclosed tag — still streaming. Keep the partial reasoning and strip it
-    // from the visible answer text.
-    reasoning = sourceText.slice(contentStart).trim();
-    cleanText = sourceText.slice(0, bestStart);
-    isOpen = true;
+  const closeIdx = sourceText.indexOf(tag.close, tag.contentStart);
+  if (closeIdx === -1) {
+    // Unclosed tag: still streaming. The partial reasoning is not answer text.
+    return { reasoning: sourceText.slice(tag.contentStart).trim() || null, cleanText: "", isOpen: true };
   }
-
-  if (!reasoning) {
-    reasoning = null;
-  }
-
-  return { reasoning, cleanText, isOpen };
+  return {
+    reasoning: sourceText.slice(tag.contentStart, closeIdx).trim() || null,
+    cleanText: sourceText.slice(closeIdx + tag.close.length),
+    isOpen: false,
+  };
 }
 
 /**
- * Removes the first reasoning opening tag from a string. Used as a fallback when
- * a reasoning tag opened but never closed (so we can surface the text as a
- * normal answer instead of hiding it behind the accordion).
+ * Removes the leading reasoning opening tag. Used when a finished answer
+ * opened a reasoning tag but never closed it: the text is then shown as the
+ * answer instead of staying hidden behind the accordion.
  */
 export function stripOpenReasoningTag(text: string): string {
   const source = text ?? "";
-  for (const tag of REASONING_TAGS) {
-    const idx = source.indexOf(tag.open);
-    if (idx !== -1) {
-      const openEnd = source.indexOf(">", idx);
-      if (openEnd !== -1) {
-        return source.slice(0, idx) + source.slice(openEnd + 1);
-      }
-      return source.slice(0, idx) + source.slice(idx + tag.open.length);
-    }
-  }
-  return source;
+  const tag = leadingTag(source);
+  return tag ? source.slice(0, tag.start) + source.slice(tag.contentStart) : source;
 }

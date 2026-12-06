@@ -539,10 +539,13 @@ function WorkspaceContent() {
                   {(() => {
                     // Prefer the stored reasoning (set during streaming); fall
                     // back to parsing raw content for older persisted messages.
+                    // A user's own text is never reasoning, whatever it starts with.
                     const hasStored = msg.reasoning !== undefined || msg.reasoningOpen;
-                    const parsed = hasStored
-                      ? { reasoning: msg.reasoning ?? null, cleanText: msg.content, isOpen: !!msg.reasoningOpen }
-                      : parseReasoning(msg.content);
+                    const parsed = msg.role !== 'assistant'
+                      ? { reasoning: null, cleanText: msg.content, isOpen: false }
+                      : hasStored
+                        ? { reasoning: msg.reasoning ?? null, cleanText: msg.content, isOpen: !!msg.reasoningOpen }
+                        : parseReasoning(msg.content);
                     const showAccordion = !!parsed.reasoning || parsed.isOpen;
                     return (
                       <>
