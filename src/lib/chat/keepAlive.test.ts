@@ -24,17 +24,22 @@ async function readAll(response: Response): Promise<string> {
 
 test('keep-alive: comments fill silences between events and every event passes through unchanged', async () => {
   const upstream = source();
-  const wrapped = withKeepAlive(upstream.response, { heartbeatMs: 15 });
+  const wrapped = withKeepAlive(upstream.response, { heartbeatMs: 10 });
   assert.equal(wrapped.headers.get('x-vercel-ai-ui-message-stream'), 'v1', 'headers are preserved');
-  const text = readAll(wrapped);
+  const reader = wrapped.body!.getReader();
+  const decoder = new TextDecoder();
+  const read = async () => decoder.decode((await reader.read()).value);
   upstream.send('data: {"type":"start"}\n\n');
-  await sleep(50);
+  assert.equal(await read(), 'data: {"type":"start"}\n\n');
+  // Reads block until bytes arrive, so this does not depend on timer precision.
+  assert.equal(await read(), ': keep-alive\n\n', 'a silence is filled with a comment');
+  assert.equal(await read(), ': keep-alive\n\n', 'and keeps being filled');
   upstream.send('data: {"type":"text-delta","delta":"hi"}\n\n');
+  let next;
+  do next = await read(); while (next === ': keep-alive\n\n');
+  assert.equal(next, 'data: {"type":"text-delta","delta":"hi"}\n\n');
   upstream.end();
-  const output = await text;
-  const lines = output.split('\n\n').filter(Boolean);
-  assert.ok(lines.filter(line => line === ': keep-alive').length >= 2, output);
-  assert.deepEqual(lines.filter(line => line.startsWith('data:')), ['data: {"type":"start"}', 'data: {"type":"text-delta","delta":"hi"}']);
+  assert.equal((await reader.read()).done, true);
 });
 
 test('keep-alive: no comment is written into the middle of an event', async () => {

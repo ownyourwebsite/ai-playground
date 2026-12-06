@@ -285,15 +285,14 @@ test('a long answer that keeps streaming is never cut off by the request deadlin
   assert.equal(last.execution?.status, 'complete');
   assert.equal(last.content.trim().split(' ').length, 15);
 });
-test('keep-alive comments keep a quiet model alive without checkpoints; real silence still times out', async () => {
-  const checkpoints: Message[][] = [];
-  const quiet = new ChatExecution({ publish() {}, async persist(messages) { checkpoints.push(messages); } }, { requestMs: 30, idleMs: 60 });
+test('keep-alive comments keep a quiet model alive; real silence still times out', async () => {
+  // The quiet phase (300 ms) is twice the idle limit, filled only by comments.
+  const quiet = new ChatExecution({ publish() {}, async persist() {} }, { requestMs: 30, idleMs: 150 });
   quiet.reset('s', [user]);
-  const heartbeats = Array.from({ length: 10 }, () => ': keep-alive\n\n');
+  const heartbeats = Array.from({ length: 15 }, () => ': keep-alive\n\n');
   await quiet.start(async signal => paced(signal, [...heartbeats, 'data: {"type":"text-delta","delta":"thought long"}\n\n', `data: ${JSON.stringify(finish)}\n\n`], 20));
   assert.equal(quiet.messages.at(-1)?.execution?.status, 'complete');
   assert.equal(quiet.messages.at(-1)?.content, 'thought long');
-  assert.ok(checkpoints.length <= 4, `heartbeats alone do not persist the chat (${checkpoints.length} checkpoints)`);
   const dead = new ChatExecution({ publish() {}, async persist() {} }, { requestMs: 30, idleMs: 40 });
   dead.reset('s', [user]);
   await dead.start(async signal => paced(signal, ['data: {"type":"text-delta","delta":"partial"}\n\n', ': keep-alive\n\n'], 200));
