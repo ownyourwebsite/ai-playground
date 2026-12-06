@@ -11,7 +11,7 @@ test('attachment policy: exact official IDs only, no optimistic prefixes or alia
   for (const [provider, model] of [
     ['openai', 'gpt-4o'], ['openai', 'gpt-4o-mini-2024-07-18'], ['openai', 'gpt-4.1-2025-04-14'],
     ['openai', 'gpt-5'], ['anthropic', 'claude-3-haiku-20240307'], ['anthropic', 'claude-sonnet-5'],
-    ['anthropic', 'claude-haiku-4-5-20251001'], ['groq', 'meta-llama/llama-4-scout-17b-16e-instruct'],
+    ['anthropic', 'claude-haiku-4-5-20251001'], ['anthropic', 'claude-fable-5-2'], ['groq', 'meta-llama/llama-4-scout-17b-16e-instruct'],
   ]) assert.equal(getImageSupport(provider, model), 'supported');
   for (const [provider, model] of [
     ['openai', 'gpt-3.5-turbo'], ['openai', 'gpt-4'], ['openai', 'o3-mini'],
