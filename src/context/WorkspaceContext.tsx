@@ -4,7 +4,8 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { Session, AppSettings, McpServer, McpServerConfig, ChatRequestBody, Message } from "@/lib/types";
 import { getSessions, getSettings, saveSettings, getMcpServers, saveMcpServer, deleteMcpServer, deleteSession } from "@/lib/db";
 import { initializeMcp, listMcpTools, clearMcpSession, McpTool } from "@/lib/mcp/client";
-import { cleanExpiredKeys, refreshKeyExpirations, settingsForStorage, KEY_FIELDS } from "@/lib/keyExpiry";
+import { mcpAuthHeaders } from "@/lib/mcp/utils";
+import { cleanExpiredKeys, cleanExpiredMcpHeaders, mcpServerForStorage, refreshKeyExpirations, settingsForStorage, withRuntimeHeaderValues, KEY_FIELDS, KEY_TTL_MS } from "@/lib/keyExpiry";
 import { storageErrorCode } from "@/lib/storageErrors";
 import { migrateSettings, SETTINGS_VERSION } from "@/lib/settingsMigration";
 
@@ -18,6 +19,14 @@ const DEFAULT_SETTINGS: AppSettings = {
 const DEFAULT_MCP_SERVERS: McpServer[] = [
   { id: "github", name: "GitHub Integration", description: "Create issues, view PRs, search code", url: "https://api.githubcopilot.com/mcp/", preset: "github", status: "disconnected" }
 ];
+
+/** The stored part of a server: runtime status and tools never reach IndexedDB. */
+function configOf(server: McpServer | McpServerConfig): McpServerConfig {
+  const config: Record<string, unknown> = { ...server };
+  delete config.status;
+  delete config.tools;
+  return config as McpServerConfig;
+}
 
 const WELCOME_MESSAGES: Message[] = [
   {
@@ -247,9 +256,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       (async () => { try {
       const dbServers = await getMcpServers();
       if (dbServers.length > 0) {
-        const withStatus: McpServer[] = dbServers.map(s => {
+        const expired: McpServerConfig[] = [];
+        const withStatus: McpServer[] = dbServers.map(stored => {
+          // Remembered header values expire like keys (see keyExpiry.ts).
+          const { server: s, dropped } = cleanExpiredMcpHeaders(stored);
+          if (dropped) expired.push(s);
           const runtime = mcpServersRef.current.find(current => current.id === s.id);
-          return { ...s, status: runtime?.status ?? 'disconnected', tools: runtime?.tools };
+          // Values typed in this tab survive a storage reload even when not remembered.
+          return { ...s, headers: withRuntimeHeaderValues(s.headers, runtime?.headers), status: runtime?.status ?? 'disconnected', tools: runtime?.tools };
         });
         // Merge built-in presets missing from IndexedDB. Without this, adding
         // any custom server (e.g. Tavily) persists only that server, and on the
@@ -258,6 +272,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         loadedServers = [...missingPresets, ...withStatus];
         mcpServersRef.current = loadedServers;
         setMcpServers(loadedServers);
+        // Persist the cleanup so expired values stay deleted.
+        void Promise.all(expired.map(server => saveMcpServer(server)))
+          .catch(error => setSessionError(`MCP configuration could not be saved (${storageErrorCode(error)}).`));
       }
       } catch (error) { configurationNeedsReload.current = true; setSessionError(`MCP configuration could not be loaded (${storageErrorCode(error)}). It has not been deleted.`); } })(),
       ]);
@@ -266,9 +283,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const githubServer = loadedServers.find(s => s.id === "github");
       if (githubServer && githubServer.status !== 'connected' && loadedSettings.githubPat) {
         try {
-          const authHeaders: Record<string, string> = loadedSettings.githubPat
-            ? { Authorization: `Bearer ${loadedSettings.githubPat}` }
-            : {};
+          const authHeaders = mcpAuthHeaders(githubServer, loadedSettings.githubPat);
           // A stale session from a previous run may no longer be valid
           clearMcpSession(githubServer.url);
           await initializeMcp(githubServer.url, authHeaders);
@@ -322,6 +337,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const updateSettings = useCallback(async (newS: Partial<AppSettings>) => {
     const touchedFields = KEY_FIELDS.filter(f => f in newS);
+    const rememberChanged = newS.rememberKeys !== undefined && newS.rememberKeys !== settingsRef.current.rememberKeys;
     const updated = refreshKeyExpirations({ ...settingsRef.current, ...newS }, touchedFields);
     settingsRef.current = updated;
     setSettings(updated);
@@ -330,6 +346,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!settingsLoaded.current) {
       setSettingsError('Settings are temporarily available in this tab. Retry loading before saving, so existing settings are not overwritten.');
       return false;
+    }
+    if (rememberChanged) {
+      // Custom MCP header values follow the same remember-keys policy: store
+      // or scrub them now, keeping the values in this tab either way.
+      for (const server of mcpServersRef.current) {
+        if (!server.headers || !Object.keys(server.headers).length) continue;
+        void saveMcpServer(mcpServerForStorage(configOf(server), updated.rememberKeys))
+          .catch(error => setSessionError(`MCP configuration could not be saved (${storageErrorCode(error)}).`));
+      }
     }
     const task = settingsSaveQueue.current.catch(() => {}).then(async () => {
       try {
@@ -382,27 +407,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }));
   };
 
-  // Persist only the config fields (strip runtime-only status/tools).
-  const toConfig = (server: McpServer): McpServerConfig => {
-    const config: Record<string, unknown> = { ...server };
-    delete config.status;
-    delete config.tools;
-    return config as McpServerConfig;
-  };
+  // Persist only config fields; header values follow the remember-keys policy.
+  const toConfig = (server: McpServer): McpServerConfig => mcpServerForStorage(configOf(server), settingsRef.current.rememberKeys);
+  // Entering header values (again) restarts their 30-day expiry.
+  const stampHeaders = <T extends Partial<McpServerConfig>>(config: T): T =>
+    'headers' in config ? { ...config, headersExpireAt: config.headers ? Date.now() + KEY_TTL_MS : undefined } : config;
 
   // Add a custom ("bring your own") MCP server and persist it locally.
   const addMcpServer = (config: McpServerConfig) => {
-    const newServer: McpServer = { ...config, status: "disconnected", tools: [] };
+    const newServer: McpServer = { ...stampHeaders(config), status: "disconnected", tools: [] };
     setMcpServers(prev => [...prev, newServer]);
     void saveMcpServer(toConfig(newServer)).catch(error => setSessionError(`MCP configuration is available in this tab but could not be saved (${storageErrorCode(error)}).`));
   };
 
   // Update a custom MCP server's config and persist it locally.
   const updateMcpServer = (id: string, patch: Partial<McpServerConfig>) => {
-    setMcpServers(prev => prev.map(s => (s.id === id ? { ...s, ...patch } : s)));
+    const stamped = stampHeaders(patch);
+    setMcpServers(prev => prev.map(s => (s.id === id ? { ...s, ...stamped } : s)));
     const existing = mcpServersRef.current.find(s => s.id === id);
     if (existing) {
-      void saveMcpServer(toConfig({ ...existing, ...patch })).catch(error => setSessionError(`MCP configuration could not be saved (${storageErrorCode(error)}).`));
+      void saveMcpServer(toConfig({ ...existing, ...stamped })).catch(error => setSessionError(`MCP configuration could not be saved (${storageErrorCode(error)}).`));
     }
   };
 

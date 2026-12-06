@@ -114,9 +114,10 @@ export type McpServerConfig = {
   description: string;
   url: string;
   preset?: "github"; // If it's the github preset
-  rememberAuth?: boolean;
-  /** Optional extra request headers for the MCP proxy. */
+  /** Optional extra request headers for the MCP proxy. Values are treated as secrets. */
   headers?: Record<string, string>;
+  /** Epoch ms after which remembered header values are cleared (see keyExpiry.ts). */
+  headersExpireAt?: number;
 };
 
 // UI state for MCP Server

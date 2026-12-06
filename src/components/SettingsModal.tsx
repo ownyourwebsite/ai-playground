@@ -479,9 +479,9 @@ function SettingsForm({ onRestoreBackup }: { onRestoreBackup: () => void }) {
               className="rounded border-input text-primary focus:ring-primary h-4 w-4"
             />
             <label htmlFor="rememberKeys" className="text-xs text-muted-foreground cursor-pointer">
-              Remember keys on this device (stored locally in your browser
-              IndexedDB as plain text — anyone with access to this device
-              profile can read them)
+              Remember keys and MCP header values on this device (stored
+              locally in your browser IndexedDB as plain text — anyone with
+              access to this device profile can read them)
             </label>
           </div>
           <div className="text-[10px] text-amber-600 dark:text-amber-500 font-medium italic leading-snug">

@@ -1,6 +1,16 @@
-import type { InputSchema, Message } from "../types";
+import type { InputSchema, McpServerConfig, Message } from "../types";
 
 export type { InputSchema };
+
+/**
+ * Headers sent to an MCP server: the GitHub preset's PAT as a bearer token,
+ * otherwise the server's own headers. Blank values (not remembered on this
+ * device) are not sent.
+ */
+export function mcpAuthHeaders(server: McpServerConfig, githubPat?: string): Record<string, string> {
+  if (server.preset === "github") return githubPat ? { Authorization: `Bearer ${githubPat}` } : {};
+  return Object.fromEntries(Object.entries(server.headers ?? {}).filter(([name, value]) => name.trim() && value));
+}
 
 /**
  * Parses a GitHub repository identifier from various input formats.

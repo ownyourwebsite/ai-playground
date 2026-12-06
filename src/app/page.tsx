@@ -28,7 +28,7 @@ import { forgetSessionAttachments, loadAttachment, persistSessionWithAttachments
 import { createRecoveryExport, MAX_RECOVERY_BYTES, RecoveryStorageError, RecoveryValidationError } from "@/lib/attachments/recovery";
 import { storageErrorCode } from "@/lib/storageErrors";
 import { callMcpTool } from "@/lib/mcp/client";
-import { resolveGithubToolArgs, validateToolArgs } from "@/lib/mcp/utils";
+import { mcpAuthHeaders, resolveGithubToolArgs, validateToolArgs } from "@/lib/mcp/utils";
 import { assignToolNames } from "@/lib/mcp/toolNames";
 import { filterGithubTools } from "@/lib/mcp/githubTools";
 import { parseReasoning } from "@/lib/reasoning";
@@ -366,8 +366,7 @@ function WorkspaceContent() {
     const current = stateRef.current;
     const server = current.mcpServers.find(s => s.id === call.serverId && s.status === 'connected');
     if (!server) throw new Error('MCP server unavailable');
-    const headers = server.preset === 'github' && current.settings.githubPat ? { Authorization: `Bearer ${current.settings.githubPat}` } : server.headers || {};
-    return callMcpTool(server.url, headers, call.originalName || call.toolName, call.args, signal);
+    return callMcpTool(server.url, mcpAuthHeaders(server, current.settings.githubPat), call.originalName || call.toolName, call.args, signal);
   }, requestModel);
   const declineToolCall = (messageId: string, toolId: string) => { void engine.decline(messageId, toolId, requestModel); };
   const retryToolCall = (messageId: string, toolId: string) => engine.requestToolRetry(messageId, toolId,

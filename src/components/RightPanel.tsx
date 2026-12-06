@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useWorkspace } from "@/context/WorkspaceContext";
 import { initializeMcp, listMcpTools, callMcpTool, clearMcpSession, McpTool } from "@/lib/mcp/client";
-import { resolveGithubToolArgs } from "@/lib/mcp/utils";
+import { mcpAuthHeaders, resolveGithubToolArgs } from "@/lib/mcp/utils";
 import { generateCurl, generateTypeScript } from "@/lib/export/snippet";
 import { resolveProviderSelection } from "@/lib/providers";
 import { McpServer } from "@/lib/types";
@@ -69,13 +69,9 @@ export default function RightPanel() {
   const presetServers = mcpServers.filter((s) => s.preset);
   const customServers = mcpServers.filter((s) => !s.preset);
 
-  // Build the exact headers to send for a server. GitHub is just a preset whose
-  // PAT becomes an Authorization: Bearer header; any custom server's stored
-  // headers are forwarded as-is (including multiple entries).
-  const getAuthHeaders = (server: McpServer): Record<string, string> =>
-    server.preset === "github" && settings.githubPat
-      ? { Authorization: `Bearer ${settings.githubPat}` }
-      : server.headers || {};
+  // GitHub is a preset whose PAT becomes an Authorization: Bearer header; a
+  // custom server's headers are forwarded as entered (blank values skipped).
+  const getAuthHeaders = (server: McpServer): Record<string, string> => mcpAuthHeaders(server, settings.githubPat);
 
   const buildHeadersObject = (): Record<string, string> => {
     const headers: Record<string, string> = {};
@@ -544,7 +540,8 @@ export default function RightPanel() {
                         className="w-full bg-muted/20 border border-input rounded-lg px-2 py-1 text-[10px] font-mono focus:outline-none focus:ring-1 focus:ring-primary"
                       />
                       <input
-                        type="text"
+                        type="password"
+                        autoComplete="off"
                         placeholder="Value (e.g. Bearer key)"
                         value={row.value}
                         onChange={(e) => updateHeaderRow(idx, { value: e.target.value })}

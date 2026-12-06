@@ -1,4 +1,4 @@
-import { AppSettings } from "./types";
+import type { AppSettings, McpServerConfig } from "./types";
 
 /**
  * Remembered secret keys (stored locally in IndexedDB when "Remember keys on
@@ -77,4 +77,36 @@ export function settingsForStorage(settings: AppSettings): AppSettings {
     savedProviders: settings.savedProviders?.map(provider => ({ ...provider, key: '' })) };
   for (const field of KEY_FIELDS) persisted[field] = undefined;
   return persisted;
+}
+
+const blankValues = (headers: Record<string, string>) => Object.fromEntries(Object.keys(headers).map(name => [name, ""]));
+
+/**
+ * Custom MCP header values (API keys, bearer tokens) are secrets like provider
+ * keys and follow the same policy: with "Remember keys" off only the header
+ * names are stored, and remembered values expire after KEY_TTL_MS unless the
+ * server is edited again (which refreshes `headersExpireAt`).
+ */
+export function mcpServerForStorage(server: McpServerConfig, rememberKeys: boolean, now = Date.now()): McpServerConfig {
+  const config: McpServerConfig = { ...server };
+  delete config.headersExpireAt;
+  const headers = server.headers;
+  if (!headers || !Object.keys(headers).length) return config;
+  if (!rememberKeys) return { ...config, headers: blankValues(headers) };
+  if (!Object.values(headers).some(Boolean)) return config;
+  return { ...config, headersExpireAt: server.headersExpireAt ?? now + KEY_TTL_MS };
+}
+
+/** Clear expired remembered header values (names stay, so the user can re-enter them). */
+export function cleanExpiredMcpHeaders(server: McpServerConfig, now = Date.now()): { server: McpServerConfig; dropped: boolean } {
+  if (!server.headers || server.headersExpireAt === undefined || server.headersExpireAt > now) return { server, dropped: false };
+  const cleaned: McpServerConfig = { ...server, headers: blankValues(server.headers) };
+  delete cleaned.headersExpireAt;
+  return { server: cleaned, dropped: true };
+}
+
+/** After storage is read again, keep values typed in this tab that were not stored. */
+export function withRuntimeHeaderValues(stored: Record<string, string> | undefined, runtime: Record<string, string> | undefined) {
+  if (!stored || !runtime) return stored;
+  return Object.fromEntries(Object.entries(stored).map(([name, value]) => [name, value || runtime[name] || ""]));
 }
