@@ -182,7 +182,7 @@ test("rate limit: forged forwarding headers cannot choose a bucket by default", 
   assert.deepEqual(keys, ["ratelimit:chat:shared", "ratelimit:chat:shared"]);
 });
 
-test("rate limit: a configured trusted header requires one valid IP and canonicalizes IPv6", async (t) => {
+test("rate limit: a configured trusted header requires one valid IP; IPv6 is limited per /64", async (t) => {
   setup(t);
   process.env.RATE_LIMIT_IP_HEADER = "x-real-ip";
   const keys: string[] = [];
@@ -190,17 +190,21 @@ test("rate limit: a configured trusted header requires one valid IP and canonica
     keys.push(JSON.parse(String(options.body))[0][1]);
     return transactionResult(1);
   });
-  for (const ip of ["2606:4700:0000:0000:0000:0000:0000:1111", "2606:4700::1111", "::ffff:8.8.8.8", "8.8.8.8"]) {
+  for (const ip of ["2606:4700:0000:0000:0000:0000:0000:1111", "2606:4700::1111", "2606:4700::abcd:1:2:3",
+    "::ffff:8.8.8.8", "8.8.8.8", "2001:db8:85a3:8d3:1319:8a2e:370:7348", "2001:DB8:85A3:08D3::1", "2001:db8:85a3:8d4::1", "::1"]) {
     await checkRateLimit(request({ "x-real-ip": ip, "x-forwarded-for": "9.9.9.9" }), "chat");
   }
   assert.deepEqual(keys, [
-    "ratelimit:chat:2606:4700::1111", "ratelimit:chat:2606:4700::1111",
+    // Addresses of one /64 share a bucket, however they are written.
+    "ratelimit:chat:2606:4700:0:0::/64", "ratelimit:chat:2606:4700:0:0::/64", "ratelimit:chat:2606:4700:0:0::/64",
     "ratelimit:chat:8.8.8.8", "ratelimit:chat:8.8.8.8",
+    "ratelimit:chat:2001:db8:85a3:8d3::/64", "ratelimit:chat:2001:db8:85a3:8d3::/64", "ratelimit:chat:2001:db8:85a3:8d4::/64",
+    "ratelimit:chat:0:0:0:0::/64",
   ]);
   for (const ip of ["", "not-an-ip", "8.8.8.8, 1.1.1.1", "fe80::1%eth0"]) {
     assert.equal((await checkRateLimit(request(ip ? { "x-real-ip": ip } : {}), "chat")).allowed, false);
   }
-  assert.equal(fetch.mock.callCount(), 4);
+  assert.equal(fetch.mock.callCount(), 9);
 });
 
 test("rate limit: malformed config cannot silently disable protection or send credentials to redirects", async (t) => {

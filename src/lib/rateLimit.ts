@@ -75,7 +75,20 @@ function clientIdentity(req: Request, header: string): string {
     const low = Number.parseInt(mapped[2], 16);
     return [high >> 8, high & 255, low >> 8, low & 255].join(".");
   }
-  return canonical;
+  return ipv6Prefix64(canonical);
+}
+
+/**
+ * One bucket per /64: a single IPv6 subscriber usually gets at least a /64
+ * and can rotate through its addresses at will, so a per-address limit would
+ * not limit anyone. `canonical` is a WHATWG-serialized IPv6 address.
+ */
+function ipv6Prefix64(canonical: string): string {
+  const [head, tail] = canonical.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
+  return `${groups.slice(0, 4).map(group => Number.parseInt(group, 16).toString(16)).join(":")}::/64`;
 }
 
 function commandResult(value: unknown): unknown {
