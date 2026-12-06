@@ -186,17 +186,19 @@ export default function RightPanel() {
   };
 
   const handleExecuteTool = async () => {
-    if (!selectedTool || !selectedServerId) return;
+    const activeServ = mcpServers.find((s) => s.id === selectedServerId);
+    // Looked up before the busy flag: a missing server must not leave "Executing..." stuck.
+    if (!selectedTool || !activeServ || isExecutingTool) return;
     setIsExecutingTool(true);
     setToolExecutionResult(null);
 
-    const activeServ = mcpServers.find((s) => s.id === selectedServerId);
-    if (!activeServ) return;
-
     try {
-      const parsedArgs = JSON.parse(toolArguments) as Record<string, unknown>;
+      const parsedArgs: unknown = JSON.parse(toolArguments);
+      if (!parsedArgs || typeof parsedArgs !== "object" || Array.isArray(parsedArgs)) {
+        throw new Error("Arguments must be a JSON object. Nothing was executed.");
+      }
       const authHeaders = getAuthHeaders(activeServ);
-      const res = await callMcpTool(activeServ.url, authHeaders, selectedTool.name, parsedArgs);
+      const res = await callMcpTool(activeServ.url, authHeaders, selectedTool.name, parsedArgs as Record<string, unknown>);
       setToolExecutionResult(res);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
