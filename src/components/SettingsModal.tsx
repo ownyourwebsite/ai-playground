@@ -487,7 +487,7 @@ function SettingsForm({ onRestoreBackup }: { onRestoreBackup: () => void }) {
             </label>
           </div>
           <div className="text-[10px] text-amber-600 dark:text-amber-500 font-medium italic leading-snug">
-            ⚠️ Warning: Enabling this persists your keys in your local browser database. They are never sent to our servers.
+            ⚠️ Warning: Enabling this persists your keys in your local browser database. They are never stored on the server, which only forwards the selected key to its provider with each request.
           </div>
           <div className="text-[10px] text-muted-foreground italic leading-snug">
             🕒 Remembered keys are automatically cleared after 30 days without being refreshed.
