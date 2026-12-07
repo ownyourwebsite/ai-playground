@@ -829,10 +829,13 @@ test('the response inspector gets each request once: status, merged events, and 
   assert.equal(records[0].attemptId, engine.messages.at(-1)!.execution!.attemptId);
   assert.equal(records[0].error, undefined);
   assert.equal(typeof records[0].durationMs, 'number');
+  // The panel shows a bounded window: how the request ended comes before the events.
+  assert.deepEqual(Object.keys(records[0]), ['attemptId', 'status', 'durationMs', 'events']);
 
   await engine.start(async () => Response.json({ error: chatError('quota') }, { status: 402 }));
   assert.equal(records.at(-1)!.status, 402);
   assert.equal(records.at(-1)!.error?.category, 'quota');
+  assert.deepEqual(Object.keys(records.at(-1)!), ['attemptId', 'status', 'durationMs', 'error', 'events']);
 
   let started!: () => void;
   const streaming = new Promise<void>(resolve => { started = resolve; });
@@ -847,6 +850,7 @@ test('the response inspector gets each request once: status, merged events, and 
   engine.stop();
   await pending;
   assert.equal(records.at(-1)!.stopped, true);
+  assert.deepEqual(Object.keys(records.at(-1)!), ['attemptId', 'status', 'durationMs', 'stopped', 'events']);
   assert.equal(records.at(-1)!.error, undefined, 'a stop is not reported as a network failure');
   assert.deepEqual(records.at(-1)!.events, [{ type: 'text-delta', id: 't', delta: 'partial' }]);
 });

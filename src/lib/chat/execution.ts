@@ -2,7 +2,7 @@ import type { AttachmentRef, ChatError, Execution, Message, ToolInvocation, Usag
 import { parseReasoning, stripOpenReasoningTag } from '../reasoning';
 import { chatError, decodeError, retryAfter, retryDelay } from './errors';
 import { storageErrorCode } from '../storageErrors';
-import { recordEvent, responseRecord, type ResponseRecord } from './inspector';
+import { finishedRecord, recordEvent, responseRecord, type ResponseRecord } from './inspector';
 
 export type ModelRequest = (signal: AbortSignal, history: Message[], attemptId: string) => Promise<Response>;
 type Hooks = {
@@ -389,8 +389,8 @@ export class ChatExecution {
           clearTimeout(headersDeadline); clearTimeout(idle);
           await reader?.cancel().catch(() => {});
           this.controllers.delete(controller);
-          if (dispatched) this.hooks.inspect?.({ ...inspection, durationMs: Date.now() - startedAt,
-            ...(!current() ? { stopped: true as const } : failure ? { error: failure } : {}) });
+          if (dispatched) this.hooks.inspect?.(finishedRecord(inspection, Date.now() - startedAt,
+            !current() ? { stopped: true } : failure ? { error: failure } : {}));
         }
         if (!current()) return;
         const parsed = parseReasoning(content);

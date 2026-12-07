@@ -28,6 +28,22 @@ export function responseRecord(attemptId: string): ResponseRecord {
   return { attemptId, events: [] };
 }
 
+/**
+ * The record as the panel shows it: how the request went first, the events
+ * last, so the status and duration are visible without scrolling past them.
+ */
+export function finishedRecord(record: ResponseRecord, durationMs: number, end: { stopped?: true; error?: ChatError }): ResponseRecord {
+  const { attemptId, status, truncated, events } = record;
+  return {
+    attemptId,
+    ...(status === undefined ? {} : { status }),
+    durationMs,
+    ...end,
+    ...(truncated ? { truncated } : {}),
+    events,
+  };
+}
+
 /** Appends one parsed stream event to the record, within its bounds. */
 export function recordEvent(record: ResponseRecord, event: Record<string, unknown>): void {
   const last = record.events.at(-1);
