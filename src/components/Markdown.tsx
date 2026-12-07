@@ -21,6 +21,26 @@ function httpUrl(value: string): string | undefined {
   return undefined;
 }
 
+type MdNode = { type: string; value?: string; children?: MdNode[] };
+const BLOCK_PARENTS = new Set(["root", "blockquote", "listItem"]);
+
+/**
+ * Raw HTML in model output is shown as the literal text it is, never rendered:
+ * an answer that mentions <think> tags or writes Array<string> outside code
+ * stays intact. React escapes text nodes, so no markup is ever created.
+ */
+function remarkHtmlAsText() {
+  const walk = (node: MdNode) => {
+    if (!node.children) return;
+    node.children = node.children.map(child => {
+      if (child.type !== "html") { walk(child); return child; }
+      const text = { type: "text", value: child.value ?? "" };
+      return BLOCK_PARENTS.has(node.type) ? { type: "paragraph", children: [text] } : text;
+    });
+  };
+  return walk;
+}
+
 // Strip resource URLs as well as unsafe navigation URLs before creating React
 // elements. In particular, React 19 must never see an image to preload.
 const urlTransform: UrlTransform = (value, key) =>
@@ -83,7 +103,8 @@ const components: Components = {
 
 /**
  * Standard parsing also handles incomplete streamed Markdown without repairs.
- * Keep raw HTML disabled: no rehype-raw, MDX evaluation or HTML injection.
+ * Raw HTML is shown as text, never rendered: no rehype-raw, MDX evaluation or
+ * HTML injection.
  */
 export default function Markdown({ text }: MarkdownProps) {
   return (
@@ -102,7 +123,7 @@ export default function Markdown({ text }: MarkdownProps) {
       "[&_th]:border-b [&_th]:border-border [&_th]:bg-muted [&_th]:px-3 [&_th]:py-2 [&_th]:font-semibold",
       "[&_td]:border-b [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_tbody>tr:last-child>td]:border-b-0",
     ].join(" ")}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={urlTransform} skipHtml>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkHtmlAsText]} components={components} urlTransform={urlTransform}>
         {text ?? ""}
       </ReactMarkdown>
     </div>

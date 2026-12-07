@@ -208,6 +208,26 @@ test("raw HTML and XSS payloads cannot create executable or resource-loading ele
   assert.doesNotMatch(escaped, /<img\b/);
 });
 
+test("HTML-like text in an answer stays visible as literal text, never as markup", () => {
+  const html = semanticHtml([
+    "Local models put reasoning inside <think>…</think> tags; a leading <think> block is the reasoning.",
+    "",
+    "Return Array<string> from the helper.",
+    "",
+    "<details>",
+    "<summary>More</summary>",
+    "</details>",
+    "",
+    "> Quoted <b>bold</b> tag",
+  ].join("\n"));
+  assert.match(html, /<p>Local models put reasoning inside &lt;think&gt;…&lt;\/think&gt; tags; a leading &lt;think&gt; block is the reasoning\.<\/p>/);
+  assert.match(html, /<p>Return Array&lt;string&gt; from the helper\.<\/p>/);
+  assert.match(html, /<p>&lt;details&gt;\n&lt;summary&gt;More&lt;\/summary&gt;\n&lt;\/details&gt;<\/p>/);
+  assert.match(html, /<blockquote>\s*<p>Quoted &lt;b&gt;bold&lt;\/b&gt; tag<\/p>\s*<\/blockquote>/);
+  assert.doesNotMatch(html, /<(?:think|details|summary|b)\b/);
+  assertSafeOutput(html);
+});
+
 test("Markdown images become alt text, never tracking requests or React image preloads", () => {
   const html = render([
     '![Описание изображения](https://tracker.invalid/pixel.gif "Tracking")', "",
