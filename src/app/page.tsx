@@ -1006,7 +1006,7 @@ function ToolCallCard({ toolCall, msgId, isFirstPending, executeToolCall, declin
         <div className="px-2.5 pb-2.5 pt-1 space-y-2 border-t border-border/40">
           <div className="space-y-1 mt-2">
             <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Arguments</div>
-            <pre className="font-mono text-[10px] text-foreground/80 bg-background/50 p-2 rounded-lg border border-border/40 max-h-[120px] overflow-auto">
+            <pre className="font-mono text-[10px] text-foreground/80 bg-background/50 p-2 rounded-lg border border-border/40 max-h-[120px] overflow-auto whitespace-pre-wrap break-words">
               {JSON.stringify(toolCall.args, null, 2)}
             </pre>
           </div>
@@ -1014,7 +1014,7 @@ function ToolCallCard({ toolCall, msgId, isFirstPending, executeToolCall, declin
           {isResult && toolCall.result !== undefined && toolCall.result !== null && (
             <div className="space-y-1 pt-2 border-t border-border/40">
               <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Result</div>
-              <pre className="font-mono text-[10px] text-muted-foreground max-h-[120px] overflow-auto bg-black/5 dark:bg-white/5 p-2 rounded-lg border border-border/20">
+              <pre className="font-mono text-[10px] text-muted-foreground max-h-[120px] overflow-auto whitespace-pre-wrap break-words bg-black/5 dark:bg-white/5 p-2 rounded-lg border border-border/20">
                 {JSON.stringify(toolCall.result, null, 2)}
               </pre>
             </div>

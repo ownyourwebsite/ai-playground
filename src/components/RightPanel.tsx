@@ -707,7 +707,7 @@ export default function RightPanel() {
                   {toolExecutionResult !== null && toolExecutionResult !== undefined && (
                     <div className="space-y-1 pt-1.5 border-t border-muted/50">
                       <label className="text-[10px] font-medium text-muted-foreground uppercase">Result</label>
-                      <pre className="p-2 bg-muted/40 rounded-lg text-[10px] font-mono overflow-x-auto leading-normal max-h-[150px]">
+                      <pre className="p-2 bg-muted/40 rounded-lg text-[10px] font-mono overflow-x-auto whitespace-pre-wrap break-words leading-normal max-h-[150px]">
                         {JSON.stringify(toolExecutionResult, null, 2)}
                       </pre>
                     </div>
